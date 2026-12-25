@@ -1,0 +1,1552 @@
+namespace type_negative
+
+// Cinema-Grade 2x HiDPI Connected Biomechanical Blood Renderer for Type Negative:
+//  1. Live Streaming Words (top-left) -> ACTUAL SPOKEN ASCII LETTERS peel off the live words
+//     and rain downward with crimson comet trails straight into the glowing ASCII Pile,
+//     splashing bright incandescent sparks on impact!
+//  2. Crimson ASCII Pile (Mode A) / Red Blood Cell Pile (Mode B) at bottom-center:
+//     - Backlit molten crimson subsurface core; weaves actual spoken letters into the ASCII mound
+//     - PHYSICALLY CONNECTED via 4 sculpted glowing crimson capillary roots straight into the
+//       bottom perimeter vein (with red blood cells draining down into the vein!)
+//     - PHYSICALLY CONNECTED via a curved arterial conduit into the bottom-right Beating Heart
+//       carrying BOTH flowing red blood cells AND a live 60fps PCM oscilloscope pulse wave!
+//  3. Bottom-Right Stop Button = 3D WET-TISSUE SUBSURFACE PHYSICAL ANATOMICAL HEART:
+//     - Analytical 3D normal-shaded glossy myocardium + incandescent pulsing coronary arteries
+//     - Overlayed with glowing crimson ASCII (Mode A) or red blood cells (Mode B)
+//     - Beats directly to your real microphone audio (AGC + syllable kick) and blasts up to 4
+//       overlapping scarlet shockwaves straight out its outflow vessels around the border vein!
+//  4. ONE Singular 2-Layer Parallax Glass Vein Border:
+//     - 36 deep back-wall ruby erythrocytes + 60 bright foreground biconcave red blood cells
+//       actively pumped around the entire perimeter by the beating Heart!
+
+pub const LOGICAL_W: u64 = 580u64
+pub const LOGICAL_H: u64 = 206u64
+pub const BUF_W: u64 = 1160u64
+pub const BUF_H: u64 = 412u64
+pub const BLOOM_W: u64 = 290u64
+pub const BLOOM_H: u64 = 103u64
+
+pub const MAX_FALL_LETTERS: u64 = 56u64
+pub const MAX_FALL_CELLS: u64 = 44u64
+pub const MAX_SPLASHES: u64 = 24u64
+pub const VEIN_CELLS_FG: u64 = 60u64
+pub const VEIN_CELLS_BG: u64 = 36u64
+pub const NUM_SHOCKWAVES: u64 = 4u64
+
+priv const CARD_CX: f32 = 580.0
+priv const CARD_CY: f32 = 206.0
+priv const CARD_BX: f32 = 550.0
+priv const CARD_BY: f32 = 176.0
+priv const CARD_R: f32 = 58.0
+priv const PI_F: f32 = 3.141592653589793
+
+// Bottom-right anatomical Heart Stop Button center (2x pixels: 1016, 274 -> logical: 508, 137)
+pub const HEART_CX_PX: f32 = 1016.0
+pub const HEART_CY_PX: f32 = 274.0
+priv const HEART_SCALE_BASE: f32 = 66.0
+
+// Audio-reactive Crimson ASCII Pile center (2x pixels — clean margin from A/B badge on left)
+priv const PILE_CX_PX: f32 = 472.0
+priv const PILE_BASE_Y_PX: f32 = 342.0
+
+@derive(Copy, Eq, Show)
+pub enum VisualMode {
+    Ascii
+    Cells
+}
+
+/// One glowing spoken ASCII character detaching from the live transcript and falling into the ASCII pile!
+@derive(Copy)
+pub struct FallingLetter {
+    pub active: bool
+    pub ch: u8
+    pub age: f32
+    pub life: f32
+    pub p0x: f32
+    pub p0y: f32
+    pub p1x: f32
+    pub p1y: f32
+    pub p2x: f32
+    pub p2y: f32
+    pub p3x: f32
+    pub p3y: f32
+    pub drift_amp: f32
+    pub phase: f32
+    pub brightness: f32
+}
+
+/// One glowing biconcave red blood cell flowing along an organic curve (words -> heart).
+@derive(Copy)
+pub struct FlowCell {
+    pub active: bool
+    pub age: f32
+    pub life: f32
+    pub p0x: f32
+    pub p0y: f32
+    pub p1x: f32
+    pub p1y: f32
+    pub p2x: f32
+    pub p2y: f32
+    pub p3x: f32
+    pub p3y: f32
+    pub drift_amp: f32
+    pub phase: f32
+    pub size: f32
+    pub brightness: f32
+}
+
+/// Brief incandescent impact flash when a falling spoken letter hits the crest of the ASCII pile!
+@derive(Copy)
+pub struct ImpactSplash {
+    pub active: bool
+    pub x: f32
+    pub y: f32
+    pub age: f32
+    pub life: f32
+    pub power: f32
+}
+
+priv fn empty_letter() -> FallingLetter {
+    FallingLetter {
+        active: false, ch: 42u8, age: 0.0, life: 0.8,
+        p0x: 0.0, p0y: 0.0, p1x: 0.0, p1y: 0.0,
+        p2x: 0.0, p2y: 0.0, p3x: 0.0, p3y: 0.0,
+        drift_amp: 0.0, phase: 0.0, brightness: 1.0,
+    }
+}
+
+priv fn empty_flow_cell() -> FlowCell {
+    FlowCell {
+        active: false, age: 0.0, life: 0.9,
+        p0x: 0.0, p0y: 0.0, p1x: 0.0, p1y: 0.0,
+        p2x: 0.0, p2y: 0.0, p3x: 0.0, p3y: 0.0,
+        drift_amp: 0.0, phase: 0.0, size: 3.2, brightness: 1.0,
+    }
+}
+
+priv fn empty_splash() -> ImpactSplash {
+    ImpactSplash { active: false, x: 0.0, y: 0.0, age: 0.0, life: 0.35, power: 1.0 }
+}
+
+pub struct VisualEngine {
+    pub base_rgba: Vec<u8>
+    pub frame_rgba: Vec<u8>
+    pub card_mask: Vec<u8>
+    pub vein_mask: Vec<u8>
+    pub conduit_mask: Vec<u8>
+    pub bloom_r_a: Vec<f32>
+    pub bloom_r_b: Vec<f32>
+    pub bloom_w_a: Vec<f32>
+    pub bloom_w_b: Vec<f32>
+    pub fall_letters: Vec<FallingLetter>
+    pub fall_cells: Vec<FlowCell>
+    pub splashes: Vec<ImpactSplash>
+    pub shock_pos: Vec<f32>
+    pub shock_amp: Vec<f32>
+    pub shock_cooldown: f32
+    pub rng_state: u64
+    pub letter_accum: f32
+    pub cell_accum: f32
+    pub vein_flow: f32
+    pub cap_flow: f32
+    pub heart_pump: f32
+    pub heart_echo: f32
+    pub idle_phase: f32
+    pub pile_peak_y_px: f32
+    pub letter_pick_idx: u64
+}
+
+priv fn clamp_u8_f32(v: f32) -> u8 {
+    if v <= 0.0 { 0u8 } else if v >= 255.0 { 255u8 } else { v.to_u8() }
+}
+
+priv fn min_f32(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn max_f32(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+priv fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = clamp01(0.5 + 0.5 * (b - a) / k)
+    b * (1.0 - h) + a * h - k * h * (1.0 - h)
+}
+
+priv fn sd_capsule(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f32 {
+    let pax = px - ax
+    let pay = py - ay
+    let bax = bx - ax
+    let bay = by - ay
+    let denom = bax * bax + bay * bay
+    let h = if denom > 0.00001 { clamp01((pax * bax + pay * bay) / denom) } else { 0.0 }
+    let dx = pax - bax * h
+    let dy = pay - bay * h
+    std.f32.sqrt(dx * dx + dy * dy) - r
+}
+
+priv fn sd_circle(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    let dx = px - cx
+    let dy = py - cy
+    std.f32.sqrt(dx * dx + dy * dy) - r
+}
+
+priv fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
+    let qx = std.f32.abs(px) - bx + r
+    let qy = std.f32.abs(py) - by + r
+    let ox = if qx > 0.0 { qx } else { 0.0 }
+    let oy = if qy > 0.0 { qy } else { 0.0 }
+    let inside = if qx > qy { qx } else { qy }
+    let inside_c = if inside < 0.0 { inside } else { 0.0 }
+    std.f32.sqrt(ox * ox + oy * oy) + inside_c - r
+}
+
+/// Evaluates cubic Bézier point + unit tangent `(x, y, tx, ty)` at parameter `t`.
+priv fn eval_cubic(p0x: f32, p0y: f32, p1x: f32, p1y: f32, p2x: f32, p2y: f32, p3x: f32, p3y: f32, t: f32) -> (f32, f32, f32, f32) {
+    let inv = 1.0 - t
+    let inv2 = inv * inv
+    let t2 = t * t
+    let x = inv2 * inv * p0x + 3.0 * inv2 * t * p1x + 3.0 * inv * t2 * p2x + t2 * t * p3x
+    let y = inv2 * inv * p0y + 3.0 * inv2 * t * p1y + 3.0 * inv * t2 * p2y + t2 * t * p3y
+    let dx = 3.0 * inv2 * (p1x - p0x) + 6.0 * inv * t * (p2x - p1x) + 3.0 * t2 * (p3x - p2x)
+    let dy = 3.0 * inv2 * (p1y - p0y) + 6.0 * inv * t * (p2y - p1y) + 3.0 * t2 * (p3y - p2y)
+    let len = std.f32.sqrt(dx * dx + dy * dy) + 0.001
+    (x, y, dx / len, dy / len)
+}
+
+/// Evaluates the Main Arterial Conduit curving seamlessly from the right base of the ASCII pile
+/// straight into the intake of the bottom-right beating physical Heart!
+priv fn main_artery_sample(t: f32) -> (f32, f32, f32, f32) {
+    eval_cubic(604.0, 326.0, 730.0, 320.0, 854.0, 302.0, 970.0, 274.0, t)
+}
+
+/// Evaluates one of the 4 organic branching capillary roots connecting the base of the ASCII pile
+/// directly into the bottom singular perimeter vein (`y = 381`)!
+priv fn capillary_root_sample(idx: u64, t: f32) -> (f32, f32, f32, f32) {
+    match idx {
+        0u64 => eval_cubic(344.0, 336.0, 320.0, 356.0, 294.0, 370.0, 264.0, 381.0, t),
+        1u64 => eval_cubic(424.0, 336.0, 416.0, 358.0, 404.0, 372.0, 390.0, 381.0, t),
+        2u64 => eval_cubic(512.0, 336.0, 520.0, 358.0, 534.0, 372.0, 550.0, 381.0, t),
+        _    => eval_cubic(592.0, 336.0, 624.0, 356.0, 662.0, 370.0, 702.0, 381.0, t),
+    }
+}
+
+/// Evaluates the 2 curved outflow arteries carrying freshly pumped blood cells straight OUT of
+/// the bottom-right anatomical Heart into the bottom & right walls of the singular perimeter vein!
+priv fn heart_outflow_sample(idx: u64, t: f32) -> (f32, f32, f32, f32) {
+    if idx == 0u64 {
+        eval_cubic(1026.0, 322.0, 1032.0, 346.0, 1038.0, 366.0, 1046.0, 381.0, t)
+    } else {
+        eval_cubic(1050.0, 274.0, 1078.0, 280.0, 1106.0, 288.0, 1129.0, 298.0, t)
+    }
+}
+
+/// Physical Anatomical Heart SDF (bottom-right Stop Button — ventricles, pointed apex,
+/// right atrium, superior vena cava, hooking aortic arch + 3 crown branches, pulmonary trunk,
+/// and delicate branching anterior interventricular coronary artery!).
+/// Returns `(sdf, vessel_weight, coronary_glow)`.
+priv fn anatomical_heart_field(u: f32, v: f32, pump: f32, echo: f32) -> (f32, f32, f32) {
+    // Peristaltic systolic swell driven directly by your actual voice audio!
+    let vs = 1.0 + pump * 0.16
+    let vu = u / vs
+    let vv = v / vs
+
+    let r_vent = sd_capsule(vu, vv, -0.34, 0.04, 0.08, 0.64, 0.27)
+    let l_vent = sd_capsule(vu, vv, 0.26, -0.02, 0.18, 0.72, 0.28)
+    let apex_tip = sd_capsule(vu, vv, 0.12, 0.56, 0.24, 0.94, 0.10)
+    let r_atrium = sd_circle(vu, vv, -0.50, -0.08, 0.31)
+    let l_auricle = sd_circle(vu, vv, 0.44, -0.06, 0.26)
+
+    let lower_cone = smin(smin(r_vent, l_vent, 0.18), apex_tip, 0.14)
+    let body = smin(lower_cone, smin(r_atrium, l_auricle, 0.22), 0.12)
+
+    let as_scale = 1.0 + echo * 0.11
+    let au = u / as_scale
+    let av = v / as_scale
+    // Hooking aortic arch with clear separation from the superior vena cava
+    let aorta_asc = sd_capsule(au, av, -0.06, -0.26, -0.08, -0.78, 0.112)
+    let aorta_arch = sd_capsule(au, av, -0.08, -0.78, 0.22, -0.82, 0.110)
+    let aorta_hook = sd_capsule(au, av, 0.22, -0.82, 0.30, -0.56, 0.096)
+    let br1 = sd_capsule(au, av, -0.09, -0.84, -0.14, -1.08, 0.042)
+    let br2 = sd_capsule(au, av, 0.06, -0.86, 0.07, -1.11, 0.042)
+    let br3 = sd_capsule(au, av, 0.20, -0.83, 0.28, -1.05, 0.040)
+    let aorta_tube = smin(smin(aorta_asc, aorta_arch, 0.055), aorta_hook, 0.055)
+    let aorta = smin(aorta_tube, min_f32(br1, min_f32(br2, br3)), 0.026)
+
+    // Distinct superior vena cava on left + pulmonary trunk arching right
+    let svc = sd_capsule(u, v, -0.58, -0.26, -0.60, -0.96, 0.105)
+    let pulm_main = sd_capsule(u, v, 0.08, -0.22, 0.58, -0.40, 0.100)
+    let pulm_fork = sd_capsule(u, v, 0.42, -0.34, 0.74, -0.26, 0.064)
+    let pulmonary = smin(pulm_main, pulm_fork, 0.035)
+
+    let vessels = min_f32(aorta, min_f32(svc, pulmonary))
+    let full = smin(body, vessels, 0.045)
+
+    // Delicate branching Anterior Interventricular Coronary Artery (organic sculptural pulse!)
+    let c1 = sd_capsule(vu, vv, -0.02, -0.18, 0.08, 0.24, 0.017)
+    let c2 = sd_capsule(vu, vv, 0.08, 0.24, 0.20, 0.74, 0.014)
+    let c3 = sd_capsule(vu, vv, 0.05, 0.06, 0.38, 0.22, 0.012)
+    let c4 = sd_capsule(vu, vv, 0.10, 0.30, -0.26, 0.44, 0.012)
+    let c5 = sd_capsule(vu, vv, 0.14, 0.48, 0.34, 0.56, 0.010)
+    let cor_d = min_f32(min_f32(min_f32(c1, c2), min_f32(c3, c4)), c5)
+    let coronary_glow = clamp01(1.0 - max_f32(cor_d, 0.0) / 0.068)
+
+    let vessel_w = clamp01((body - vessels) * 4.5)
+    (full, vessel_w, coronary_glow)
+}
+
+priv fn vein_perimeter() -> f32 {
+    let straight_w = (CARD_BX - CARD_R) * 2.0
+    let straight_h = (CARD_BY - CARD_R) * 2.0
+    2.0 * straight_w + 2.0 * straight_h + 2.0 * PI_F * CARD_R
+}
+
+/// Evaluates position `(x, y)` and unit tangent `(tx, ty)` along the single perimeter vein
+/// starting right at the bottom-right Heart junction (`s = 0`) and pumping clockwise around the card!
+priv fn vein_sample(s_in: f32) -> (f32, f32, f32, f32) {
+    let perim = vein_perimeter()
+    let s = s_in - std.f32.floor(s_in / perim) * perim
+    let hw = CARD_BX - CARD_R
+    let hh = CARD_BY - CARD_R
+    let q_arc = 0.5 * PI_F * CARD_R
+
+    if s < 2.0 * hw {
+        return (CARD_CX + hw - s, CARD_CY + CARD_BY, -1.0, 0.0)
+    }
+    let rem = s - 2.0 * hw
+
+    if rem < q_arc {
+        let ang = 0.5 * PI_F + rem / CARD_R
+        let cx = CARD_CX - hw
+        let cy = CARD_CY + hh
+        return (cx + std.f32.cos(ang) * CARD_R, cy + std.f32.sin(ang) * CARD_R, -std.f32.sin(ang), std.f32.cos(ang))
+    }
+    rem = rem - q_arc
+
+    if rem < 2.0 * hh {
+        return (CARD_CX - CARD_BX, CARD_CY + hh - rem, 0.0, -1.0)
+    }
+    rem = rem - 2.0 * hh
+
+    if rem < q_arc {
+        let ang = PI_F + rem / CARD_R
+        let cx = CARD_CX - hw
+        let cy = CARD_CY - hh
+        return (cx + std.f32.cos(ang) * CARD_R, cy + std.f32.sin(ang) * CARD_R, -std.f32.sin(ang), std.f32.cos(ang))
+    }
+    rem = rem - q_arc
+
+    if rem < 2.0 * hw {
+        return (CARD_CX - hw + rem, CARD_CY - CARD_BY, 1.0, 0.0)
+    }
+    rem = rem - 2.0 * hw
+
+    if rem < q_arc {
+        let ang = 1.5 * PI_F + rem / CARD_R
+        let cx = CARD_CX + hw
+        let cy = CARD_CY - hh
+        return (cx + std.f32.cos(ang) * CARD_R, cy + std.f32.sin(ang) * CARD_R, -std.f32.sin(ang), std.f32.cos(ang))
+    }
+    rem = rem - q_arc
+
+    if rem < 2.0 * hh {
+        return (CARD_CX + CARD_BX, CARD_CY - hh + rem, 0.0, 1.0)
+    }
+    rem = rem - 2.0 * hh
+
+    let ang = rem / CARD_R
+    let cx = CARD_CX + hw
+    let cy = CARD_CY + hh
+    (cx + std.f32.cos(ang) * CARD_R, cy + std.f32.sin(ang) * CARD_R, -std.f32.sin(ang), std.f32.cos(ang))
+}
+
+@overflow(wrap)
+priv fn hash_u64(x_in: u64) -> u64 {
+    let x = x_in + 0x9e3779b97f4a7c15u64
+    let y = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let z = (y ^ (y >> 27u64)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31u64)
+}
+
+@overflow(wrap)
+priv fn next_rand01(mut state: u64) -> f32 {
+    let s = state * 6364136223846793005u64 + 1442695040888963407u64
+    state = s
+    ((s >> 40u64) & 0xFFFFFFu64).to_f32() / 16777216.0
+}
+
+priv fn next_rand_range(mut state: u64, lo: f32, hi: f32) -> f32 {
+    lo + next_rand01(mut state) * (hi - lo)
+}
+
+/// Paints a smooth 3D translucent wet-glass vascular tube along a cubic Bézier curve into `base_rgba`
+/// and marks `conduit_mask` so live flowing blood cells glow authentically inside the glass vessel!
+priv fn bake_vessel_curve(
+    mut base_rgba: Vec<u8>,
+    card_mask: Vec<u8>,
+    mut conduit_mask: Vec<u8>,
+    p0x: f32, p0y: f32, p1x: f32, p1y: f32, p2x: f32, p2y: f32, p3x: f32, p3y: f32,
+    tube_r: f32,
+    steps: u64,
+) {
+    for si in 0u64..=steps {
+        let t = si.to_f32() / steps.to_f32()
+        let (cx, cy, tx, ty) = eval_cubic(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, t)
+        let nx = -ty
+        let ny = tx
+        // Organic flared vascular bell mouths where each vessel merges into the pile, heart, or vein!
+        let end_flare = 1.0 + 0.34 * std.f32.exp(-t * t * 28.0) + 0.42 * std.f32.exp(-((1.0 - t) * (1.0 - t)) * 28.0)
+        let r = tube_r * end_flare
+        let x0 = std.f32.floor(cx - r - 2.0).to_i64()
+        let x1 = std.f32.ceil(cx + r + 2.0).to_i64()
+        let y0 = std.f32.floor(cy - r - 2.0).to_i64()
+        let y1 = std.f32.ceil(cy + r + 2.0).to_i64()
+        let yi = y0
+        while yi <= y1 {
+            if yi >= 0 && yi < BUF_H.to_i64() {
+                let dy = (yi.to_f32() + 0.5) - cy
+                let xi = x0
+                while xi <= x1 {
+                    if xi >= 0 && xi < BUF_W.to_i64() {
+                        let dx = (xi.to_f32() + 0.5) - cx
+                        let dist = std.f32.sqrt(dx * dx + dy * dy)
+                        if dist <= r + 1.2 {
+                            let pidx = yi.to_u64() * BUF_W + xi.to_u64()
+                            if card_mask[pidx] > 10u8 {
+                                let cov = clamp01((r + 0.8 - dist) / 1.5)
+                                let signed_n = (dx * nx + dy * ny) / (r + 0.001)
+                                let abs_n = std.f32.abs(signed_n)
+                                let roundness = clamp01(1.0 - (dist / r) * (dist / r))
+                                let wall_rim = clamp01(1.0 - std.f32.abs(abs_n - 0.82) * 4.5)
+                                let spec = std.f32.exp(-((signed_n + 0.42) * (signed_n + 0.42)) * 18.0) * 0.85
+                                let vr = 36.0 + roundness * 52.0 + wall_rim * 42.0 + spec * 112.0
+                                let vg = 4.0 + roundness * 6.0 + wall_rim * 6.0 + spec * 36.0
+                                let vb = 8.0 + roundness * 12.0 + wall_rim * 12.0 + spec * 48.0
+                                let off = pidx * 4u64
+                                let cur_r = base_rgba[off].to_f32()
+                                let cur_g = base_rgba[off + 1u64].to_f32()
+                                let cur_b = base_rgba[off + 2u64].to_f32()
+                                if vr * cov > cur_r * 0.82 {
+                                    base_rgba[off] = clamp_u8_f32(max_f32(cur_r, cur_r * (1.0 - cov * 0.72) + vr * cov))
+                                    base_rgba[off + 1u64] = clamp_u8_f32(max_f32(cur_g, cur_g * (1.0 - cov * 0.72) + vg * cov))
+                                    base_rgba[off + 2u64] = clamp_u8_f32(max_f32(cur_b, cur_b * (1.0 - cov * 0.72) + vb * cov))
+                                }
+                                let cm = clamp_u8_f32(cov * 255.0)
+                                if cm > conduit_mask[pidx] { conduit_mask[pidx] = cm }
+                            }
+                        }
+                    }
+                    xi = xi + 1
+                }
+            }
+            yi = yi + 1
+        }
+    }
+}
+
+/// Pre-bakes the obsidian-velvet floating glass card, the 3D wet-glass singular perimeter vein,
+/// AND the physical crimson capillary roots + main arterial conduit linking the ASCII pile to
+/// the bottom perimeter vein and the bottom-right anatomical Heart!
+pub fn VisualEngine.new() -> VisualEngine {
+    let n_px = BUF_W * BUF_H
+    let base_rgba: Vec<u8> = Vec.filled<u8>(n_px * 4u64, 0u8)
+    let frame_rgba: Vec<u8> = Vec.filled<u8>(n_px * 4u64, 0u8)
+    let card_mask: Vec<u8> = Vec.filled<u8>(n_px, 0u8)
+    let vein_mask: Vec<u8> = Vec.filled<u8>(n_px, 0u8)
+    let conduit_mask: Vec<u8> = Vec.filled<u8>(n_px, 0u8)
+    let bloom_r_a: Vec<f32> = Vec.filled<f32>(BLOOM_W * BLOOM_H, 0.0)
+    let bloom_r_b: Vec<f32> = Vec.filled<f32>(BLOOM_W * BLOOM_H, 0.0)
+    let bloom_w_a: Vec<f32> = Vec.filled<f32>(BLOOM_W * BLOOM_H, 0.0)
+    let bloom_w_b: Vec<f32> = Vec.filled<f32>(BLOOM_W * BLOOM_H, 0.0)
+
+    let fall_letters: Vec<FallingLetter> = Vec.with_capacity<FallingLetter>(MAX_FALL_LETTERS)
+    for _ in 0u64..MAX_FALL_LETTERS { fall_letters.push(empty_letter()) }
+    let fall_cells: Vec<FlowCell> = Vec.with_capacity<FlowCell>(MAX_FALL_CELLS)
+    for _ in 0u64..MAX_FALL_CELLS { fall_cells.push(empty_flow_cell()) }
+    let splashes: Vec<ImpactSplash> = Vec.with_capacity<ImpactSplash>(MAX_SPLASHES)
+    for _ in 0u64..MAX_SPLASHES { splashes.push(empty_splash()) }
+    let shock_pos: Vec<f32> = Vec.filled<f32>(NUM_SHOCKWAVES, 0.0)
+    let shock_amp: Vec<f32> = Vec.filled<f32>(NUM_SHOCKWAVES, 0.0)
+    shock_amp[0u64] = 0.45
+
+    for y in 0u64..BUF_H {
+        let fy = y.to_f32() + 0.5
+        let ny = clamp01((fy - 26.0) / 360.0)
+        for x in 0u64..BUF_W {
+            let fx = x.to_f32() + 0.5
+            let d = sd_rounded_box(fx - CARD_CX, fy - CARD_CY, CARD_BX, CARD_BY, CARD_R)
+            let p_idx = y * BUF_W + x
+            let off = p_idx * 4u64
+
+            let vein_half_w: f32 = 6.8
+            let d_vein = std.f32.abs(d)
+
+            if d > vein_half_w + 1.5 {
+                let sd = sd_rounded_box(fx - CARD_CX, fy - (CARD_CY + 4.0), CARD_BX + vein_half_w, CARD_BY + vein_half_w, CARD_R + vein_half_w)
+                if sd > 0.0 && sd < 24.0 {
+                    let t = 1.0 - sd / 24.0
+                    let sa = t * t * 0.46
+                    base_rgba[off] = clamp_u8_f32(t * t * 34.0)
+                    base_rgba[off + 1u64] = 0u8
+                    base_rgba[off + 2u64] = clamp_u8_f32(t * t * 8.0)
+                    base_rgba[off + 3u64] = clamp_u8_f32(sa * 255.0)
+                }
+                card_mask[p_idx] = 0u8
+                vein_mask[p_idx] = 0u8
+            } else {
+                let outer_cov = clamp01((vein_half_w + 0.8 - d) / 1.6)
+                card_mask[p_idx] = clamp_u8_f32(outer_cov * 255.0)
+
+                // Deep cinematic obsidian-velvet vignette with warm subtle center depth
+                let nx = (fx - CARD_CX) / CARD_BX
+                let vignette = std.f32.exp(-(nx * nx * 1.15 + (ny - 0.35) * (ny - 0.35) * 1.6))
+                let top_sheen = std.f32.exp(-(nx * nx * 1.5 + ny * ny * 3.8))
+                let r_f = 13.5 + vignette * 9.5 + top_sheen * 6.5
+                let g_f = 6.5 + vignette * 3.5 + top_sheen * 2.5
+                let b_f = 8.0 + vignette * 4.5 + top_sheen * 3.0
+
+                // Glistening 3D cylindrical wet-glass singular perimeter vein wall!
+                if d_vein <= vein_half_w + 1.0 {
+                    let v_cov = clamp01((vein_half_w + 0.5 - d_vein) / 1.4)
+                    vein_mask[p_idx] = clamp_u8_f32(v_cov * 255.0)
+
+                    let u_tube = d / vein_half_w
+                    let roundness = clamp01(1.0 - u_tube * u_tube)
+                    let wall_rim = clamp01(1.0 - std.f32.abs(std.f32.abs(u_tube) - 0.86) * 4.5)
+                    // Twin specular highlights (crisp upper-inner wet glass glint + faint lower bounce)
+                    let spec1 = std.f32.exp(-((u_tube + 0.42) * (u_tube + 0.42)) * 22.0) * (0.55 + 0.45 * (1.0 - ny))
+                    let spec2 = std.f32.exp(-((u_tube - 0.48) * (u_tube - 0.48)) * 18.0) * 0.24
+
+                    let vr = 38.0 + roundness * 58.0 + wall_rim * 38.0 + spec1 * 125.0 + spec2 * 50.0
+                    let vg = 4.0 + roundness * 7.0 + wall_rim * 5.0 + spec1 * 42.0 + spec2 * 10.0
+                    let vb = 9.0 + roundness * 14.0 + wall_rim * 11.0 + spec1 * 56.0 + spec2 * 16.0
+
+                    r_f = r_f * (1.0 - v_cov) + vr * v_cov
+                    g_f = g_f * (1.0 - v_cov) + vg * v_cov
+                    b_f = b_f * (1.0 - v_cov) + vb * v_cov
+                } else {
+                    vein_mask[p_idx] = 0u8
+                }
+
+                let alpha = outer_cov * 250.0
+                base_rgba[off] = clamp_u8_f32(r_f)
+                base_rgba[off + 1u64] = clamp_u8_f32(g_f)
+                base_rgba[off + 2u64] = clamp_u8_f32(b_f)
+                base_rgba[off + 3u64] = clamp_u8_f32(alpha)
+            }
+        }
+    }
+
+    // Pre-bake physical crimson capillary roots connecting the ASCII Pile -> bottom singular Vein!
+    bake_vessel_curve(mut base_rgba, card_mask, mut conduit_mask, 344.0, 336.0, 320.0, 356.0, 294.0, 370.0, 264.0, 381.0, 4.8, 36u64)
+    bake_vessel_curve(mut base_rgba, card_mask, mut conduit_mask, 424.0, 336.0, 416.0, 358.0, 404.0, 372.0, 390.0, 381.0, 5.2, 32u64)
+    bake_vessel_curve(mut base_rgba, card_mask, mut conduit_mask, 512.0, 336.0, 520.0, 358.0, 534.0, 372.0, 550.0, 381.0, 5.2, 32u64)
+    bake_vessel_curve(mut base_rgba, card_mask, mut conduit_mask, 592.0, 336.0, 624.0, 356.0, 662.0, 370.0, 702.0, 381.0, 5.0, 38u64)
+
+    // Pre-bake the thick double-walled Main Arterial Conduit bridging ASCII Pile -> Bottom-Right Heart!
+    bake_vessel_curve(mut base_rgba, card_mask, mut conduit_mask, 604.0, 326.0, 730.0, 320.0, 854.0, 302.0, 970.0, 274.0, 7.2, 72u64)
+
+    // Pre-bake the 2 sculptural outflow arteries fusing the Heart seamlessly into the bottom & right perimeter vein!
+    bake_vessel_curve(mut base_rgba, card_mask, mut conduit_mask, 1026.0, 322.0, 1032.0, 346.0, 1038.0, 366.0, 1046.0, 381.0, 6.0, 34u64)
+    bake_vessel_curve(mut base_rgba, card_mask, mut conduit_mask, 1050.0, 274.0, 1078.0, 280.0, 1106.0, 288.0, 1129.0, 298.0, 5.8, 36u64)
+
+    VisualEngine {
+        base_rgba,
+        frame_rgba,
+        card_mask,
+        vein_mask,
+        conduit_mask,
+        bloom_r_a,
+        bloom_r_b,
+        bloom_w_a,
+        bloom_w_b,
+        fall_letters,
+        fall_cells,
+        splashes,
+        shock_pos,
+        shock_amp,
+        shock_cooldown: 0.0,
+        rng_state: 0x517cc1b727220a95u64,
+        letter_accum: 0.0,
+        cell_accum: 0.0,
+        vein_flow: 0.0,
+        cap_flow: 0.0,
+        heart_pump: 0.0,
+        heart_echo: 0.0,
+        idle_phase: 0.0,
+        pile_peak_y_px: 230.0,
+        letter_pick_idx: 0u64,
+    }
+}
+
+priv fn add_bloom_ch(mut bloom: Vec<f32>, fx: f32, fy: f32, energy: f32) {
+    if energy <= 0.001 { return }
+    let bx = (fx * 0.25).to_i64()
+    let by = (fy * 0.25).to_i64()
+    if bx >= 0 && bx < BLOOM_W.to_i64() && by >= 0 && by < BLOOM_H.to_i64() {
+        let idx = by.to_u64() * BLOOM_W + bx.to_u64()
+        let v = bloom[idx] + energy
+        bloom[idx] = if v > 8.0 { 8.0 } else { v }
+    }
+}
+
+priv fn add_pixel_rgb(mut frame: Vec<u8>, mask: Vec<u8>, x: i64, y: i64, lr: f32, lg: f32, lb: f32) {
+    if x < 0 || y < 0 || x >= BUF_W.to_i64() || y >= BUF_H.to_i64() { return }
+    let idx = y.to_u64() * BUF_W + x.to_u64()
+    let m = mask[idx]
+    if m == 0u8 { return }
+    let mf = (m.to_f32() / 255.0) * 255.0
+    let off = idx * 4u64
+    frame[off] = clamp_u8_f32(frame[off].to_f32() + lr * mf)
+    frame[off + 1u64] = clamp_u8_f32(frame[off + 1u64].to_f32() + lg * mf)
+    frame[off + 2u64] = clamp_u8_f32(frame[off + 2u64].to_f32() + lb * mf)
+}
+
+priv fn draw_glow_disc_rgb(
+    mut frame: Vec<u8>,
+    mask: Vec<u8>,
+    mut bloom_r: Vec<f32>,
+    mut bloom_w: Vec<f32>,
+    cx: f32, cy: f32, rad: f32,
+    r: f32, g: f32, b: f32,
+    red_bloom: f32, white_bloom: f32,
+) {
+    if rad <= 0.1 || (r <= 0.01 && g <= 0.01 && b <= 0.01) { return }
+    let r_pad = rad + 1.5
+    let x0 = std.f32.floor(cx - r_pad).to_i64()
+    let x1 = std.f32.ceil(cx + r_pad).to_i64()
+    let y0 = std.f32.floor(cy - r_pad).to_i64()
+    let y1 = std.f32.ceil(cy + r_pad).to_i64()
+    let yi = y0
+    while yi <= y1 {
+        let dy = (yi.to_f32() + 0.5) - cy
+        let xi = x0
+        while xi <= x1 {
+            let dx = (xi.to_f32() + 0.5) - cx
+            let dist = std.f32.sqrt(dx * dx + dy * dy)
+            if dist < rad + 1.2 {
+                let cov = clamp01((rad + 0.8 - dist) / 1.4)
+                let core = clamp01(1.0 - (dist / (rad + 0.6)) * 0.28)
+                let k = cov * core
+                add_pixel_rgb(mut frame, mask, xi, yi, r * k, g * k, b * k)
+            }
+            xi = xi + 1
+        }
+        yi = yi + 1
+    }
+    if red_bloom > 0.0 { add_bloom_ch(mut bloom_r, cx, cy, red_bloom * (0.35 + rad * 0.16)) }
+    if white_bloom > 0.0 { add_bloom_ch(mut bloom_w, cx, cy, white_bloom * (0.35 + rad * 0.14)) }
+}
+
+/// Draws a realistic microscopic biconcave RED BLOOD CELL (erythrocyte!) oriented along `(tx, ty)`.
+priv fn draw_blood_cell(
+    mut frame: Vec<u8>,
+    mask: Vec<u8>,
+    mut bloom_r: Vec<f32>,
+    cx: f32, cy: f32, tx: f32, ty: f32,
+    rx: f32, ry: f32,
+    energy: f32, bloom_gain: f32,
+) {
+    if energy <= 0.03 || rx <= 0.4 || ry <= 0.4 { return }
+    let nx = -ty
+    let ny = tx
+    let r_max = max_f32(rx, ry) + 1.6
+    let x0 = std.f32.floor(cx - r_max).to_i64()
+    let x1 = std.f32.ceil(cx + r_max).to_i64()
+    let y0 = std.f32.floor(cy - r_max).to_i64()
+    let y1 = std.f32.ceil(cy + r_max).to_i64()
+    let yi = y0
+    while yi <= y1 {
+        let dy = (yi.to_f32() + 0.5) - cy
+        let xi = x0
+        while xi <= x1 {
+            let dx = (xi.to_f32() + 0.5) - cx
+            let u = (dx * tx + dy * ty) / rx
+            let v = (dx * nx + dy * ny) / ry
+            let r2 = u * u + v * v
+            if r2 < 1.55 {
+                let rad_n = std.f32.sqrt(r2)
+                let cov = clamp01((1.12 - rad_n) / 0.34)
+                if cov > 0.01 {
+                    let rim_ring = std.f32.exp(-((rad_n - 0.66) * (rad_n - 0.66)) * 6.5)
+                    let body_tone = 0.44 + 0.62 * rim_ring
+                    let sd2 = (u - 0.30) * (u - 0.30) + (v + 0.30) * (v + 0.30)
+                    let spec = std.f32.exp(-sd2 * 9.5) * 0.52
+
+                    let k = cov * energy
+                    let cr = clamp01(body_tone * 1.14 + spec * 0.48) * k
+                    let cg = clamp01(body_tone * 0.05 + spec * 0.24 + max_f32(energy - 0.84, 0.0) * 0.42) * k
+                    let cb = clamp01(body_tone * 0.10 + spec * 0.28 + max_f32(energy - 0.84, 0.0) * 0.48) * k
+                    add_pixel_rgb(mut frame, mask, xi, yi, cr, cg, cb)
+                }
+            }
+            xi = xi + 1
+        }
+        yi = yi + 1
+    }
+    if bloom_gain > 0.0 { add_bloom_ch(mut bloom_r, cx, cy, energy * bloom_gain) }
+}
+
+priv fn draw_ascii_glyph_rgb(
+    mut frame: Vec<u8>,
+    mask: Vec<u8>,
+    mut bloom_r: Vec<f32>,
+    mut bloom_w: Vec<f32>,
+    gx: i64, gy: i64, ch: u8, scale: i64,
+    r: f32, g: f32, b: f32,
+    red_bloom: f32, white_bloom: f32,
+) {
+    let bits = glyph_5x7(ch)
+    if bits == 0u64 { return }
+    for row in 0u64..7u64 {
+        let row_bits = (bits >> (row * 5u64)) & 31u64
+        if row_bits == 0u64 { continue }
+        for col in 0u64..5u64 {
+            if ((row_bits >> (4u64 - col)) & 1u64) != 0u64 {
+                let px0 = gx + col.to_i64() * scale
+                let py0 = gy + row.to_i64() * scale
+                let sy: i64 = 0
+                while sy < scale {
+                    let sx: i64 = 0
+                    while sx < scale {
+                        add_pixel_rgb(mut frame, mask, px0 + sx, py0 + sy, r, g, b)
+                        sx = sx + 1
+                    }
+                    sy = sy + 1
+                }
+            }
+        }
+    }
+    if red_bloom > 0.0 { add_bloom_ch(mut bloom_r, (gx + 4).to_f32(), (gy + 6).to_f32(), red_bloom) }
+    if white_bloom > 0.0 { add_bloom_ch(mut bloom_w, (gx + 4).to_f32(), (gy + 6).to_f32(), white_bloom) }
+}
+
+/// Spawns an ACTUAL glowing spoken ASCII letter peeling right off the bottom of the live
+/// transcription at `(src_x_pt, src_y_pt)` and tumbling down into the glowing crimson ASCII pile!
+pub fn VisualEngine.spawn_falling_letter(
+    mut e: VisualEngine,
+    ch: u8,
+    src_x_pt: f32,
+    src_y_pt: f32,
+    boost: f32,
+) {
+    let slot: u64 = MAX_FALL_LETTERS
+    for i in 0u64..MAX_FALL_LETTERS {
+        if !e.fall_letters[i].active { slot = i; break }
+    }
+    if slot >= MAX_FALL_LETTERS { return }
+
+    let p0x = src_x_pt * 2.0 + next_rand_range(mut e.rng_state, -28.0, 22.0)
+    let p0y = src_y_pt * 2.0 + next_rand_range(mut e.rng_state, 6.0, 16.0)
+
+    // Land along the glowing upper slopes & crest of the ASCII pile!
+    let spread = next_rand_range(mut e.rng_state, -135.0, 135.0)
+    let p3x = PILE_CX_PX + spread
+    let slope_drop = (std.f32.abs(spread) / 150.0) * 62.0
+    let p3y = min_f32(PILE_BASE_Y_PX - 12.0, e.pile_peak_y_px + slope_drop + next_rand_range(mut e.rng_state, -8.0, 18.0))
+
+    // Graceful gravity-accelerated arc cascading right down from the transcribed words into the pile!
+    let p1x = p0x + (p3x - p0x) * 0.28 + next_rand_range(mut e.rng_state, -24.0, 24.0)
+    let p1y = p0y + next_rand_range(mut e.rng_state, 32.0, 68.0)
+    let p2x = p3x + next_rand_range(mut e.rng_state, -28.0, 28.0)
+    let p2y = p3y - next_rand_range(mut e.rng_state, 32.0, 64.0)
+
+    let glyph_ch = if ch >= 33u8 && ch <= 126u8 { ch } else { 35u8 }
+    e.fall_letters[slot] = FallingLetter {
+        active: true,
+        ch: glyph_ch,
+        age: 0.0,
+        life: next_rand_range(mut e.rng_state, 0.52, 0.92),
+        p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
+        drift_amp: next_rand_range(mut e.rng_state, 2.0, 6.0),
+        phase: next_rand_range(mut e.rng_state, 0.0, 6.283),
+        brightness: next_rand_range(mut e.rng_state, 0.85, 1.0) * (0.9 + boost * 0.18),
+    }
+}
+
+/// Spawns a glowing biconcave red blood cell cascading off the spoken words down into the ASCII pile
+/// and funneling toward the mouth of the Main Arterial Conduit (100% physically connected circulation!).
+pub fn VisualEngine.spawn_falling_cell(mut e: VisualEngine, src_x_pt: f32, src_y_pt: f32, boost: f32) {
+    let slot: u64 = MAX_FALL_CELLS
+    for i in 0u64..MAX_FALL_CELLS {
+        if !e.fall_cells[i].active { slot = i; break }
+    }
+    if slot >= MAX_FALL_CELLS { return }
+
+    let p0x = src_x_pt * 2.0 + next_rand_range(mut e.rng_state, -24.0, 18.0)
+    let p0y = src_y_pt * 2.0 + next_rand_range(mut e.rng_state, 6.0, 16.0)
+    // Land along the right slope of the ASCII pile & straight into the arterial conduit mouth!
+    let dest_x = PILE_CX_PX + next_rand_range(mut e.rng_state, 48.0, 152.0)
+    let dest_y = min_f32(PILE_BASE_Y_PX - 12.0, e.pile_peak_y_px + next_rand_range(mut e.rng_state, 24.0, 74.0))
+
+    let p1x = p0x + (dest_x - p0x) * 0.30 + next_rand_range(mut e.rng_state, -18.0, 18.0)
+    let p1y = p0y + next_rand_range(mut e.rng_state, 36.0, 72.0)
+    let p2x = dest_x - next_rand_range(mut e.rng_state, -24.0, 32.0)
+    let p2y = dest_y - next_rand_range(mut e.rng_state, 28.0, 62.0)
+
+    e.fall_cells[slot] = FlowCell {
+        active: true,
+        age: 0.0,
+        life: next_rand_range(mut e.rng_state, 0.56, 0.96),
+        p0x, p0y, p1x, p1y, p2x, p2y,
+        p3x: dest_x, p3y: dest_y,
+        drift_amp: next_rand_range(mut e.rng_state, 1.8, 4.4),
+        phase: next_rand_range(mut e.rng_state, 0.0, 6.283),
+        size: next_rand_range(mut e.rng_state, 2.5, 3.8) * (0.9 + boost * 0.2),
+        brightness: next_rand_range(mut e.rng_state, 0.78, 0.96),
+    }
+}
+
+priv fn spawn_splash(mut e: VisualEngine, x: f32, y: f32, power: f32) {
+    for i in 0u64..MAX_SPLASHES {
+        if !e.splashes[i].active {
+            e.splashes[i] = ImpactSplash { active: true, x, y, age: 0.0, life: 0.30, power }
+            return
+        }
+    }
+}
+
+/// Fires an overlapping arterial pressure shockwave out of the bottom-right Heart into the perimeter vein!
+priv fn trigger_vein_shockwave(mut e: VisualEngine, amp: f32) {
+    let pick: u64 = 0u64
+    let lowest: f32 = 99.0
+    for i in 0u64..NUM_SHOCKWAVES {
+        if e.shock_amp[i] < lowest {
+            lowest = e.shock_amp[i]
+            pick = i
+        }
+    }
+    e.shock_pos[pick] = 0.0
+    e.shock_amp[pick] = clamp01(amp)
+}
+
+/// Launches a cascade of the ACTUAL spoken characters from `word_bytes` peeling off the live transcript
+/// into the ASCII pile + a fresh stream of red blood cells sweeping into the Heart!
+pub fn VisualEngine.burst_word_cascade(mut e: VisualEngine, word_bytes: [u8], origin_x_pt: f32, origin_y_pt: f32) {
+    let n = word_bytes.len
+    if n == 0u64 { return }
+    let max_drop = if n > 14u64 { 14u64 } else { n }
+    for ci in 0u64..max_drop {
+        let ch = word_bytes[ci]
+        if ch <= 32u8 { continue }
+        let cx_pt = origin_x_pt + ci.to_f32() * 8.4
+        e.spawn_falling_letter(ch, cx_pt, origin_y_pt, 1.0)
+        if (ci % 2u64) == 0u64 {
+            e.spawn_falling_cell(cx_pt + 8.0, origin_y_pt, 1.0)
+        }
+    }
+}
+
+priv fn blur_bloom_pass(mut a: Vec<f32>, mut b: Vec<f32>, radius: i64) {
+    let w = BLOOM_W.to_i64()
+    let h = BLOOM_H.to_i64()
+    let inv = 1.0 / (2 * radius + 1).to_f32()
+
+    let y: i64 = 0
+    while y < h {
+        let row = y.to_u64() * BLOOM_W
+        let x: i64 = 0
+        while x < w {
+            let sum: f32 = 0.0
+            let k = -radius
+            while k <= radius {
+                let sx = x + k
+                let cx = if sx < 0 { 0 } else if sx >= w { w - 1 } else { sx }
+                sum = sum + a[row + cx.to_u64()]
+                k = k + 1
+            }
+            b[row + x.to_u64()] = sum * inv
+            x = x + 1
+        }
+        y = y + 1
+    }
+
+    let x2: i64 = 0
+    while x2 < w {
+        let y2: i64 = 0
+        while y2 < h {
+            let sum: f32 = 0.0
+            let k = -radius
+            while k <= radius {
+                let sy = y2 + k
+                let cy = if sy < 0 { 0 } else if sy >= h { h - 1 } else { sy }
+                sum = sum + b[cy.to_u64() * BLOOM_W + x2.to_u64()]
+                k = k + 1
+            }
+            a[y2.to_u64() * BLOOM_W + x2.to_u64()] = sum * inv
+            y2 = y2 + 1
+        }
+        x2 = x2 + 1
+    }
+}
+
+/// Renders the glowing crimson-to-ivory materializing frontier word at `(origin_x_pt, origin_y_pt)`.
+priv fn draw_frontier_dissolve(
+    mut frame: Vec<u8>,
+    mask: Vec<u8>,
+    mut bloom_r: Vec<f32>,
+    mut bloom_w: Vec<f32>,
+    text_bytes: [u8],
+    origin_x_pt: f32,
+    origin_y_pt: f32,
+    progress: f32,
+    time_s: f32,
+) {
+    let n = text_bytes.len
+    if n == 0u64 { return }
+    let base_x = origin_x_pt * 2.0
+    let base_y = origin_y_pt * 2.0 + 10.0
+    let char_adv = 18.0
+
+    for ci in 0u64..n {
+        let ch = text_bytes[ci]
+        if ch == 32u8 { continue }
+        let bits = glyph_5x7(ch)
+        if bits == 0u64 { continue }
+
+        let frac = ci.to_f32() / (if n > 1u64 { (n - 1u64).to_f32() } else { 1.0 })
+        let local_p = clamp01((progress * 1.55) - frac * 0.52)
+        if local_p <= 0.02 { continue }
+
+        let ease = 1.0 - (1.0 - local_p) * (1.0 - local_p) * (1.0 - local_p)
+        let scatter = (1.0 - ease) * (1.0 - ease) * 24.0
+        let cx_base = base_x + ci.to_f32() * char_adv
+        let cy_base = base_y
+
+        let glow_env = std.f32.sin(clamp01(local_p) * PI_F)
+        add_bloom_ch(mut bloom_r, cx_base + 7.5, cy_base + 12.0, 0.90 * (1.0 - ease * 0.45) + glow_env * 1.15)
+        add_bloom_ch(mut bloom_w, cx_base + 7.5, cy_base + 12.0, 0.50 * ease + glow_env * 0.65)
+
+        for row in 0u64..7u64 {
+            let row_bits = (bits >> (row * 5u64)) & 31u64
+            if row_bits == 0u64 { continue }
+            for col in 0u64..5u64 {
+                if ((row_bits >> (4u64 - col)) & 1u64) != 0u64 {
+                    let h = hash_u64(ci * 131u64 + row * 17u64 + col * 3u64 + 7u64)
+                    let hx = ((h & 255u64).to_f32() / 127.5) - 1.0
+                    let hy = (((h >> 8u64) & 255u64).to_f32() / 127.5) - 1.0
+                    let drift = std.f32.sin(time_s * 10.0 + (h & 63u64).to_f32()) * (1.0 - ease) * 4.0
+
+                    let px = cx_base + col.to_f32() * 3.0 + hx * scatter + (1.0 - ease) * 8.0 + drift
+                    let py = cy_base + row.to_f32() * 3.2 + hy * scatter * 0.68 + (1.0 - ease) * 6.0
+
+                    let dot_r = 1.65 + (1.0 - ease) * 1.15
+                    let lum = (0.55 + 0.45 * ease) * (0.85 + 0.15 * glow_env)
+                    let cr = lum
+                    let cg = lum * (0.18 + 0.78 * ease)
+                    let cb = lum * (0.24 + 0.74 * ease)
+                    draw_glow_disc_rgb(mut frame, mask, mut bloom_r, mut bloom_w, px, py, dot_r, cr, cg, cb, 0.0, 0.0)
+                }
+            }
+        }
+    }
+}
+
+/// Renders one cinema-grade 2x HiDPI connected Blood frame into `e.frame_rgba`.
+pub fn VisualEngine.render_frame(
+    mut e: VisualEngine,
+    mode: VisualMode,
+    analyzer: AudioAnalyzer,
+    time_s: f32,
+    dt: f32,
+    active_recording: bool,
+    spoken_bytes: [u8],
+    word_fall_x_pt: f32,
+    word_fall_y_pt: f32,
+    has_spoken_words: bool,
+    frontier_bytes: [u8],
+    frontier_x_pt: f32,
+    frontier_y_pt: f32,
+    frontier_progress: f32,
+) {
+    // 1. Copy pre-baked obsidian-velvet card + 3D perimeter vein + physical capillary/arterial vessels
+    let n_bytes = BUF_W * BUF_H * 4u64
+    for i in 0u64..n_bytes { e.frame_rgba[i] = e.base_rgba[i] }
+    let n_bloom = BLOOM_W * BLOOM_H
+    for i in 0u64..n_bloom {
+        e.bloom_r_a[i] = 0.0
+        e.bloom_w_a[i] = 0.0
+    }
+
+    // 2. AUDIO-REACTIVE HEARTBEAT & OVERLAPPING VEIN SHOCKWAVE ENGINE
+    e.idle_phase = e.idle_phase + dt * 0.92
+    if e.idle_phase >= 1.0 { e.idle_phase = e.idle_phase - std.f32.floor(e.idle_phase) }
+    let ip = e.idle_phase
+    let resting_lub = std.f32.exp(-((ip - 0.14) * (ip - 0.14)) * 180.0) * 0.20
+    let resting_dub = std.f32.exp(-((ip - 0.34) * (ip - 0.34)) * 210.0) * 0.11
+
+    // Real voice bass + RMS + syllable punch directly pump the anatomical heart!
+    let prev_pump = e.heart_pump
+    let target_pump = clamp01(resting_lub + analyzer.smooth_rms * 0.62 + analyzer.bass_energy * 0.32 + analyzer.voice_punch * 0.68)
+    let pump_k = if target_pump > e.heart_pump { clamp01(dt * 34.0) } else { clamp01(dt * 9.5) }
+    e.heart_pump = e.heart_pump + (target_pump - e.heart_pump) * pump_k
+
+    let echo_target = clamp01(resting_dub + e.heart_pump * 0.88)
+    e.heart_echo = e.heart_echo + (echo_target - e.heart_echo) * clamp01(dt * 8.0)
+
+    // Launch a new visible scarlet pressure shockwave out of the Heart into the border vein on vocal peaks!
+    if e.shock_cooldown > 0.0 { e.shock_cooldown = e.shock_cooldown - dt }
+    if e.shock_cooldown <= 0.0 && ((e.heart_pump > 0.42 && e.heart_pump > prev_pump + 0.025) || (ip > 0.12 && ip < 0.16)) {
+        trigger_vein_shockwave(mut e, 0.38 + e.heart_pump * 0.72)
+        e.shock_cooldown = 0.19
+    }
+    for si in 0u64..NUM_SHOCKWAVES {
+        if e.shock_amp[si] > 0.02 {
+            e.shock_pos[si] = e.shock_pos[si] + dt * (0.58 + e.heart_pump * 0.48)
+            e.shock_amp[si] = e.shock_amp[si] * std.f32.exp(-dt * 0.55)
+            if e.shock_pos[si] >= 1.0 {
+                e.shock_pos[si] = 0.0
+                e.shock_amp[si] = 0.0
+            }
+        }
+    }
+
+    // Advance pulsatile circulation along BOTH the singular border vein AND the internal capillaries!
+    let perim = vein_perimeter()
+    let flow_speed = 74.0 + e.heart_pump * 460.0 + e.heart_echo * 150.0
+    e.vein_flow = e.vein_flow + flow_speed * dt
+    if e.vein_flow >= perim { e.vein_flow = e.vein_flow - std.f32.floor(e.vein_flow / perim) * perim }
+    e.cap_flow = e.cap_flow + dt * (0.42 + e.heart_pump * 1.45 + analyzer.smooth_rms * 0.85)
+    if e.cap_flow >= 1.0 { e.cap_flow = e.cap_flow - std.f32.floor(e.cap_flow) }
+
+    // 3. Atmospheric Molten Crimson Subsurface Glow behind the ASCII Pile + Heart + Conduit!
+    let mt_glow = 0.16 + analyzer.smooth_rms * 0.62 + analyzer.voice_punch * 0.32
+    let ht_glow = 0.26 + e.heart_pump * 0.78
+    for by in 28u64..BLOOM_H {
+        let fy = by.to_f32() * 4.0
+        let dmy = (fy - 318.0) / 116.0
+        let dhy = (fy - HEART_CY_PX) / 96.0
+        for bx in 18u64..274u64 {
+            let fx = bx.to_f32() * 4.0
+            let dmx = (fx - PILE_CX_PX) / 230.0
+            let dm2 = dmx * dmx + dmy * dmy * 1.35
+            let acc: f32 = if dm2 < 2.2 { std.f32.exp(-dm2 * 2.1) * mt_glow } else { 0.0 }
+            let dhx = (fx - HEART_CX_PX) / 100.0
+            let dh2 = dhx * dhx + dhy * dhy
+            if dh2 < 2.4 { acc = acc + std.f32.exp(-dh2 * 1.9) * ht_glow }
+            if acc > 0.001 { e.bloom_r_a[by * BLOOM_W + bx] = e.bloom_r_a[by * BLOOM_W + bx] + acc }
+        }
+    }
+
+    // 4. TWO-LAYER PARALLAX SINGULAR VEIN BORDER (36 deep ruby back-wall + 60 bright foreground erythrocytes!)
+    //    Back-wall parallax layer (slower, deeper burgundy -> lush 3D vessel depth!)
+    let bg_spacing = perim / VEIN_CELLS_BG.to_f32()
+    for ci in 0u64..VEIN_CELLS_BG {
+        let h = hash_u64(ci * 311u64 + 17u64)
+        let jitter_s = ((h & 255u64).to_f32() / 255.0 - 0.5) * bg_spacing * 0.65
+        let lane_off = (((h >> 8u64) & 255u64).to_f32() / 255.0 - 0.5) * 6.4
+        let s_pos = e.vein_flow * 0.62 + ci.to_f32() * bg_spacing + jitter_s
+        let (vx, vy, tx, ty) = vein_sample(s_pos)
+        let px = vx - ty * lane_off
+        let py = vy + tx * lane_off
+        draw_blood_cell(mut e.frame_rgba, e.vein_mask, mut e.bloom_r_a, px, py, tx, ty, 3.8, 2.2, 0.36 + e.heart_pump * 0.16, 0.16)
+    }
+
+    //    Foreground lumen layer (bright vivid biconcave red blood cells surged by overlapping shockwaves!)
+    let fg_spacing = perim / VEIN_CELLS_FG.to_f32()
+    for ci in 0u64..VEIN_CELLS_FG {
+        let h = hash_u64(ci * 197u64 + 41u64)
+        let cluster = std.f32.sin(ci.to_f32() * 0.90) * fg_spacing * 0.48
+        let jitter_s = ((h & 255u64).to_f32() / 255.0 - 0.5) * fg_spacing * 0.52 + cluster
+        let lane_off = (((h >> 8u64) & 255u64).to_f32() / 255.0 - 0.5) * 4.4
+        let size_var = 0.80 + (((h >> 16u64) & 255u64).to_f32() / 255.0) * 0.36
+
+        let s_pos = e.vein_flow + ci.to_f32() * fg_spacing + jitter_s
+        let (vx, vy, tx, ty) = vein_sample(s_pos)
+        let wobble = std.f32.sin(time_s * 5.4 + ci.to_f32() * 1.7) * 1.2
+        let px = vx - ty * (lane_off + wobble)
+        let py = vy + tx * (lane_off + wobble)
+
+        let s_norm = (s_pos - std.f32.floor(s_pos / perim) * perim) / perim
+        let wave_boost: f32 = 0.0
+        for si in 0u64..NUM_SHOCKWAVES {
+            if e.shock_amp[si] > 0.02 {
+                let wd = s_norm - e.shock_pos[si]
+                let wd_w = wd - std.f32.floor(wd + 0.5)
+                let w = std.f32.exp(-(wd_w * wd_w) * 34.0) * e.shock_amp[si]
+                if w > wave_boost { wave_boost = w }
+            }
+        }
+
+        let cell_e = clamp01(0.58 + 0.46 * wave_boost + 0.22 * e.heart_pump)
+        let rx = (5.2 + wave_boost * 2.0) * size_var
+        let ry = (2.9 + wave_boost * 0.9) * size_var
+        draw_blood_cell(mut e.frame_rgba, e.vein_mask, mut e.bloom_r_a, px, py, tx, ty, rx, ry, cell_e, 0.42 + wave_boost * 0.68)
+    }
+
+    // Traveling shockwave halo glow along the singular vein border!
+    for si in 0u64..NUM_SHOCKWAVES {
+        let amp = e.shock_amp[si]
+        if amp <= 0.05 { continue }
+        let ws0 = e.shock_pos[si] * perim
+        for wi in 0u64..10u64 {
+            let ws = ws0 + (wi.to_f32() - 5.0) * 22.0
+            let (wx, wy, _, _) = vein_sample(ws)
+            let fade = 1.0 - std.f32.abs(wi.to_f32() - 5.0) / 6.0
+            add_bloom_ch(mut e.bloom_r_a, wx, wy, fade * amp * 0.95)
+        }
+    }
+
+    // 5. LIVE BLOOD CELLS DRAINING DOWN THE 4 CAPILLARY ROOTS (ASCII PILE -> BOTTOM PERIMETER VEIN!)
+    for root_i in 0u64..4u64 {
+        for ci in 0u64..6u64 {
+            let phase_off = (root_i.to_f32() * 0.21 + ci.to_f32() / 6.0)
+            let t = e.cap_flow + phase_off
+            let tf = t - std.f32.floor(t)
+            let (cx, cy, tx, ty) = capillary_root_sample(root_i, tf)
+            let env = 0.35 + 0.65 * std.f32.sin(tf * PI_F)
+            let ce = clamp01(0.54 + 0.44 * env + e.heart_pump * 0.28)
+            draw_blood_cell(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, cx, cy, tx, ty, 4.3 + e.heart_pump * 1.1, 2.5, ce, 0.56)
+        }
+        // Subtle arterial crimson pulse glow right where each capillary fuses into the bottom vein!
+        let (jx, jy, _, _) = capillary_root_sample(root_i, 0.98)
+        add_bloom_ch(mut e.bloom_r_a, jx, jy, 0.45 + e.heart_pump * 0.50)
+    }
+
+    // 6. MAIN PULSING ARTERIAL CONDUIT (ASCII PILE -> BOTTOM-RIGHT HEART!)
+    //    (a) 18 bright biconcave red blood cells streaming from the ASCII pile straight into the Heart!
+    for ci in 0u64..18u64 {
+        let t = e.cap_flow * 0.88 + ci.to_f32() / 18.0
+        let tf = t - std.f32.floor(t)
+        let (cx, cy, tx, ty) = main_artery_sample(tf)
+        let h = hash_u64(ci * 137u64 + 7u64)
+        let lane = ((h & 255u64).to_f32() / 255.0 - 0.5) * 6.0
+        let px = cx - ty * lane
+        let py = cy + tx * lane
+        let ce = clamp01(0.68 + 0.30 * analyzer.smooth_rms + 0.26 * e.heart_pump)
+        draw_blood_cell(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, px, py, tx, ty, 4.8 + e.heart_pump * 1.2, 2.7, ce, 0.58)
+    }
+
+    //    (b) SILK-SMOOTH CONTINUOUS 60fps PCM AUDIO OSCILLOSCOPE FILAMENT inside the arterial conduit!
+    let prev_ox: f32 = 0.0
+    let prev_oy: f32 = 0.0
+    for wi in 0u64..WAVE_N {
+        let tf = wi.to_f32() / (WAVE_N - 1u64).to_f32()
+        let (ax, ay, tx, ty) = main_artery_sample(tf)
+        let env_w = std.f32.sin(tf * PI_F)
+        let amp = analyzer.wave64[wi] * (11.0 + analyzer.smooth_rms * 23.0) * env_w
+        let ox = ax - ty * amp
+        let oy = ay + tx * amp
+        let lum = clamp01(0.42 + analyzer.smooth_rms * 0.52 + analyzer.high_energy * 0.32) * (0.45 + 0.55 * env_w)
+        if wi > 0u64 {
+            // Interpolate 3 silky sub-steps between consecutive waveform samples for a crisp bio-EKG filament!
+            for sub in 1u64..=3u64 {
+                let st = sub.to_f32() / 3.0
+                let sx = prev_ox + (ox - prev_ox) * st
+                let sy = prev_oy + (oy - prev_oy) * st
+                let rad = if sub == 3u64 { 1.45 + analyzer.smooth_rms * 0.65 } else { 1.15 + analyzer.smooth_rms * 0.45 }
+                let rb = if sub == 3u64 { lum * 0.42 } else { 0.0 }
+                let wb = if sub == 3u64 { lum * 0.22 } else { 0.0 }
+                draw_glow_disc_rgb(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+                    sx, sy, rad,
+                    lum, lum * (0.24 + analyzer.high_energy * 0.42), lum * (0.32 + analyzer.high_energy * 0.44),
+                    rb, wb)
+            }
+        }
+        prev_ox = ox
+        prev_oy = oy
+    }
+
+    //    (c) LIVE BLOOD CELLS PUMPED OUT OF THE HEART'S 2 CURVED OUTFLOW ARTERIES -> PERIMETER VEIN!
+    for out_i in 0u64..2u64 {
+        for ci in 0u64..5u64 {
+            let t = e.cap_flow * 1.15 + out_i.to_f32() * 0.37 + ci.to_f32() * 0.20
+            let tf = t - std.f32.floor(t)
+            let (cx, cy, tx, ty) = heart_outflow_sample(out_i, tf)
+            let ce = clamp01(0.66 + 0.36 * e.heart_pump + 0.22 * e.heart_echo)
+            draw_blood_cell(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, cx, cy, tx, ty, 4.5 + e.heart_pump * 1.3, 2.6, ce, 0.62)
+        }
+        let (jx, jy, _, _) = heart_outflow_sample(out_i, 0.96)
+        add_bloom_ch(mut e.bloom_r_a, jx, jy, 0.55 + e.heart_pump * 0.72)
+    }
+
+    // 7. WIDE AUDIO-REACTIVE CRIMSON ASCII PILE (Mode A) / BLOOD-CELL MOUND (Mode B)
+    //    Weaves actual spoken transcript letters into Mode A, cleanly framed away from the A/B badge!
+    let tick_14hz = (time_s * 14.0).to_u64()
+    let highest_y: f32 = 312.0
+    let spoken_len = spoken_bytes.len
+
+    match mode {
+        VisualMode.Ascii => {
+            let cols_n: u64 = 54u64
+            let rows_n: u64 = 13u64
+            let cell_w: f32 = 11.8
+            let cell_h: f32 = 14.4
+            let start_x: f32 = PILE_CX_PX - (cols_n.to_f32() * cell_w) * 0.5
+
+            for col in 0u64..cols_n {
+                let spec_ix = (col * (SPECTRUM_COLS - 1u64)) / (cols_n - 1u64)
+                let col_e = analyzer.cols[spec_ix]
+                let col_rows = col_e * rows_n.to_f32()
+                let u_center = std.f32.abs(col.to_f32() / (cols_n - 1u64).to_f32() - 0.5) * 2.0
+                let gx = (start_x + col.to_f32() * cell_w).to_i64()
+
+                for row in 0u64..rows_n {
+                    let rf = row.to_f32()
+                    if rf >= col_rows { continue }
+                    let gy = (PILE_BASE_Y_PX - 12.0 - rf * cell_h).to_i64()
+
+                    let top_margin = clamp01((col_rows - rf) * 1.35)
+                    let height_ratio = rf / rows_n.to_f32()
+                    let core_boost = std.f32.exp(-u_center * u_center * 2.3)
+                    let cell_hash = hash_u64(col * 97u64 + row * 31u64 + tick_14hz * 13u64)
+                    let twinkle = 0.78 + 0.22 * ((cell_hash & 255u64).to_f32() / 255.0)
+
+                    let energy = clamp01((0.30 + 0.78 * core_boost) * (0.64 + 0.48 * col_e) * top_margin * twinkle)
+
+                    // Weave REAL characters from your live spoken words right into the glowing ASCII pile!
+                    let ch: u8 = if spoken_len > 3u64 && ((cell_hash >> 16u64) % 3u64) == 0u64 {
+                        let s_ch = spoken_bytes[(col * 7u64 + row * 13u64) % spoken_len]
+                        if s_ch >= 33u8 && s_ch <= 122u8 { s_ch } else { density_ascii_char(clamp01(energy * 1.16), cell_hash >> 8u64) }
+                    } else {
+                        density_ascii_char(clamp01(energy * 1.16 - height_ratio * 0.06), cell_hash >> 8u64)
+                    }
+
+                    // Molten crimson subsurface -> blazing arterial scarlet -> white-rose sibilant sparkle!
+                    let hot = clamp01((energy * (0.85 + 0.38 * height_ratio) - 0.72) * 3.4) + analyzer.high_energy * 0.22 * core_boost
+                    let cr = clamp01(0.42 + energy * 0.78)
+                    let cg = clamp01(energy * 0.06 + hot * 0.54)
+                    let cb = clamp01(energy * 0.12 + hot * 0.62)
+
+                    draw_ascii_glyph_rgb(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+                        gx, gy, ch, 2, cr, cg, cb, energy * energy * 0.56, hot * 0.30)
+
+                    if gy.to_f32() < highest_y && u_center < 0.30 { highest_y = gy.to_f32() }
+                }
+            }
+        }
+        VisualMode.Cells => {
+            let cols_n: u64 = 48u64
+            let rows_n: u64 = 16u64
+            let cell_w: f32 = 13.0
+            let cell_h: f32 = 11.8
+            let start_x: f32 = PILE_CX_PX - (cols_n.to_f32() * cell_w) * 0.5 + cell_w * 0.5
+
+            for col in 0u64..cols_n {
+                let spec_ix = (col * (SPECTRUM_COLS - 1u64)) / (cols_n - 1u64)
+                let col_e = analyzer.cols[spec_ix]
+                let col_rows = col_e * rows_n.to_f32()
+                let u_center = std.f32.abs(col.to_f32() / (cols_n - 1u64).to_f32() - 0.5) * 2.0
+                let dx_pos = start_x + col.to_f32() * cell_w
+
+                for row in 0u64..rows_n {
+                    let rf = row.to_f32()
+                    if rf >= col_rows + 0.35 { continue }
+                    let dy_pos = PILE_BASE_Y_PX - 4.0 - rf * cell_h
+
+                    let top_fade = clamp01(((col_rows + 0.35) - rf) * 1.2)
+                    let core_boost = std.f32.exp(-u_center * u_center * 2.3)
+                    let cell_hash = hash_u64(col * 131u64 + row * 47u64 + (tick_14hz / 2u64) * 19u64)
+                    let sparkle = 0.44 + 0.62 * std.f32.pow((cell_hash & 255u64).to_f32() / 255.0, 0.76)
+
+                    let energy = clamp01(top_fade * (0.22 + 0.88 * core_boost) * (0.58 + 0.58 * col_e) * sparkle)
+                    if energy < 0.08 { continue }
+
+                    let ang = std.f32.sin(time_s * 2.2 + col.to_f32() * 0.4 + row.to_f32() * 0.3) * 0.65
+                    let rx = 2.1 + energy * 3.9
+                    let ry = 1.4 + energy * 2.6
+                    draw_blood_cell(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a,
+                        dx_pos, dy_pos, std.f32.cos(ang), std.f32.sin(ang), rx, ry, energy, 0.58)
+
+                    if dy_pos < highest_y && u_center < 0.30 { highest_y = dy_pos }
+                }
+            }
+        }
+    }
+    e.pile_peak_y_px = e.pile_peak_y_px + (highest_y - e.pile_peak_y_px) * clamp01(dt * 12.0)
+
+    // 8. CINEMA-GRADE 3D SUBSURFACE WET-TISSUE PHYSICAL ANATOMICAL HEART STOP BUTTON (Bottom-Right!)
+    //    Pass A: Deep velvety 3D normal-shaded wet myocardium + crisp Fresnel specular + delicate coronary pulse!
+    let heart_sc = HEART_SCALE_BASE * (0.94 + e.heart_pump * 0.16)
+    let hb_x0 = (HEART_CX_PX - 82.0).to_i64()
+    let hb_x1 = (HEART_CX_PX + 78.0).to_i64()
+    let hb_y0 = (HEART_CY_PX - 90.0).to_i64()
+    let hb_y1 = (HEART_CY_PX + 86.0).to_i64()
+
+    let hy: i64 = hb_y0
+    while hy < hb_y1 {
+        let fy = hy.to_f32() + 1.0
+        let v_norm = (fy - HEART_CY_PX) / heart_sc
+        let hx: i64 = hb_x0
+        while hx < hb_x1 {
+            let fx = hx.to_f32() + 1.0
+            let u_norm = (fx - HEART_CX_PX) / heart_sc
+            let (sdf, vessel_w, cor_glow) = anatomical_heart_field(u_norm, v_norm, e.heart_pump, e.heart_echo)
+            if sdf < 0.02 {
+                let (sdf_dx, _, _) = anatomical_heart_field(u_norm + 0.04, v_norm, e.heart_pump, e.heart_echo)
+                let (sdf_dy, _, _) = anatomical_heart_field(u_norm, v_norm + 0.04, e.heart_pump, e.heart_echo)
+                let gx_n = (sdf_dx - sdf) * 25.0
+                let gy_n = (sdf_dy - sdf) * 25.0
+                let gz_n = clamp01(1.0 - (gx_n * gx_n + gy_n * gy_n) * 0.35)
+                let nlen = std.f32.sqrt(gx_n * gx_n + gy_n * gy_n + gz_n * gz_n) + 0.001
+                let nx = gx_n / nlen
+                let ny = gy_n / nlen
+                let nz = gz_n / nlen
+
+                // Sculptural key light from upper-left + deep anatomical contour shadow + wet Fresnel sheen
+                let ndotl = clamp01(nx * -0.55 + ny * -0.60 + nz * 0.58)
+                let spec = std.f32.pow(clamp01(nx * -0.35 + ny * -0.45 + nz * 0.82), 18.0)
+                let fresnel = std.f32.pow(clamp01(1.0 - nz), 2.5)
+                let cov = clamp01((0.02 - sdf) * 18.0)
+
+                let tissue_e = (0.12 + 0.24 * ndotl + 0.14 * e.heart_pump + 0.10 * vessel_w * e.heart_echo) * cov
+                // Delicate rose-crimson coronary artery glow (kept refined so it never washes out the heart!)
+                let cor_flash = cor_glow * (0.20 + 0.42 * e.heart_pump + 0.22 * analyzer.high_energy) * cov
+                let tr = clamp01(tissue_e * 0.72 + fresnel * 0.24 * cov + spec * 0.34 * cov + cor_flash * 0.68)
+                let tg = clamp01(tissue_e * 0.03 + spec * 0.12 * cov + cor_flash * 0.18)
+                let tb = clamp01(tissue_e * 0.06 + fresnel * 0.08 * cov + spec * 0.16 * cov + cor_flash * 0.24)
+
+                add_pixel_rgb(mut e.frame_rgba, e.card_mask, hx, hy, tr, tg, tb)
+                add_pixel_rgb(mut e.frame_rgba, e.card_mask, hx + 1, hy, tr, tg, tb)
+                add_pixel_rgb(mut e.frame_rgba, e.card_mask, hx, hy + 1, tr, tg, tb)
+                add_pixel_rgb(mut e.frame_rgba, e.card_mask, hx + 1, hy + 1, tr, tg, tb)
+
+                if cor_flash > 0.38 {
+                    add_bloom_ch(mut e.bloom_r_a, fx, fy, cor_flash * 0.22)
+                    add_bloom_ch(mut e.bloom_w_a, fx, fy, cor_flash * 0.08)
+                }
+            }
+            hx = hx + 2
+        }
+        hy = hy + 2
+    }
+
+    //    Pass B: Crisp glowing ASCII (Mode A) or Red Blood Cells (Mode B) sculpting the 3D myocardium!
+    let h_cols: u64 = 28u64
+    let h_rows: u64 = 24u64
+    let h_step_x: f32 = 5.8
+    let h_step_y: f32 = 7.2
+    let hx_start = HEART_CX_PX - 76.0
+    let hy_start = HEART_CY_PX - 82.0
+
+    for row in 0u64..h_rows {
+        let py = hy_start + row.to_f32() * h_step_y
+        let hex_off: f32 = if (mode is VisualMode.Cells) && ((row % 2u64) == 1u64) { h_step_x * 0.48 } else { 0.0 }
+        let v_norm = (py - HEART_CY_PX) / heart_sc
+        for col in 0u64..h_cols {
+            let px = hx_start + col.to_f32() * h_step_x + hex_off
+            let u_norm = (px - HEART_CX_PX) / heart_sc
+            let (sdf, vessel_w, cor_glow) = anatomical_heart_field(u_norm, v_norm, e.heart_pump, e.heart_echo)
+            if sdf > 0.015 { continue }
+
+            let depth = clamp01(-sdf * 3.8)
+            let cell_h = hash_u64(col * 89u64 + row * 43u64 + tick_14hz * 17u64)
+            let twinkle = 0.86 + 0.14 * ((cell_h & 255u64).to_f32() / 255.0)
+            let light3d = clamp01(0.62 - u_norm * 0.28 - v_norm * 0.24)
+            let pulse_boost = e.heart_pump * (0.42 - vessel_w * 0.12) + e.heart_echo * (0.16 + vessel_w * 0.34)
+            let energy = clamp01((0.24 + 0.48 * depth * light3d + cor_glow * 0.32 + pulse_boost) * twinkle)
+
+            match mode {
+                VisualMode.Ascii => {
+                    let ch = density_ascii_char(clamp01(energy * 1.12), cell_h >> 8u64)
+                    let hot = clamp01((energy - 0.80) * 2.8) + cor_glow * 0.34 * (0.35 + e.heart_pump * 0.65)
+                    let cr = clamp01(0.38 + energy * 0.62)
+                    let cg = clamp01(energy * 0.04 + hot * 0.36)
+                    let cb = clamp01(energy * 0.08 + hot * 0.42)
+                    draw_ascii_glyph_rgb(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+                        px.to_i64() - 2, py.to_i64() - 3, ch, 1, cr, cg, cb,
+                        energy * energy * 0.36, hot * 0.16)
+                }
+                VisualMode.Cells => {
+                    let ang = std.f32.sin(time_s * 2.0 + col.to_f32() * 0.5) * 0.6 + u_norm * 0.7
+                    let rx = 1.8 + energy * 2.3
+                    let ry = 1.2 + energy * 1.5
+                    draw_blood_cell(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a,
+                        px, py, std.f32.cos(ang), std.f32.sin(ang), rx, ry, energy * 0.84, 0.34)
+                }
+            }
+        }
+    }
+
+    // 9. ACTUAL SPOKEN LETTERS FALLING OUT OF THE TRANSCRIPTION -> RAINING INTO THE ASCII PILE!
+    //    Only pours while you are actively speaking fresh words (stops cleanly the moment you go silent!)
+    let has_frontier = frontier_bytes.len > 0u64 && frontier_progress < 0.98
+    if active_recording && has_spoken_words {
+        let drop_rate = if has_frontier { 22.0 } else { 6.0 + analyzer.smooth_rms * 16.0 }
+        e.letter_accum = e.letter_accum + dt * drop_rate
+        while e.letter_accum >= 1.0 {
+            e.letter_accum = e.letter_accum - 1.0
+            e.letter_pick_idx = e.letter_pick_idx + 1u64
+            let pick_ch: u8 = if frontier_bytes.len > 0u64 {
+                frontier_bytes[e.letter_pick_idx % frontier_bytes.len]
+            } else if spoken_len > 0u64 {
+                spoken_bytes[e.letter_pick_idx % spoken_len]
+            } else {
+                35u8
+            }
+            if pick_ch > 32u8 {
+                e.spawn_falling_letter(pick_ch, word_fall_x_pt, word_fall_y_pt, analyzer.smooth_rms)
+            }
+        }
+    } else {
+        e.letter_accum = 0.0
+    }
+
+    // Step & draw falling spoken letters with lush 4-tap crimson comet motion trails + incandescent impact sparks!
+    for i in 0u64..MAX_FALL_LETTERS {
+        let fl = e.fall_letters[i]
+        if !fl.active { continue }
+        let age = fl.age + dt
+        if age >= fl.life {
+            e.fall_letters[i].active = false
+            spawn_splash(mut e, fl.p3x, fl.p3y, fl.brightness)
+            continue
+        }
+        e.fall_letters[i].age = age
+        let t = age / fl.life
+        let u = t * t * (1.85 - 0.85 * t)
+        let (bx, by, _, _) = eval_cubic(fl.p0x, fl.p0y, fl.p1x, fl.p1y, fl.p2x, fl.p2y, fl.p3x, fl.p3y, u)
+        let env = std.f32.sin(t * PI_F)
+        let drift = std.f32.sin(age * 9.0 + fl.phase) * fl.drift_amp * env
+        let px = bx + drift
+        let py = by
+
+        // 4-tap decaying crimson-rose comet stardust trail behind every falling spoken letter!
+        for tr_i in 1u64..=4u64 {
+            let t_prev = t - tr_i.to_f32() * 0.035
+            if t_prev > 0.02 {
+                let u_prev = t_prev * t_prev * (1.85 - 0.85 * t_prev)
+                let (tx1, ty1, _, _) = eval_cubic(fl.p0x, fl.p0y, fl.p1x, fl.p1y, fl.p2x, fl.p2y, fl.p3x, fl.p3y, u_prev)
+                let decay = (1.0 - tr_i.to_f32() * 0.21) * env
+                draw_glow_disc_rgb(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+                    tx1 + drift * (1.0 - tr_i.to_f32() * 0.18), ty1, 2.3 - tr_i.to_f32() * 0.35,
+                    0.72 * decay, 0.08 * decay, 0.16 * decay, 0.36 * decay, 0.0)
+            }
+        }
+
+        // Color shifts smoothly as the letter falls: warm-ivory off the text -> blazing arterial scarlet into the pile!
+        let white_top = clamp01((1.0 - t) * 1.45)
+        let lum = clamp01((0.48 + 0.62 * env) * fl.brightness)
+        let cr = lum
+        let cg = lum * (0.08 + 0.74 * white_top * white_top)
+        let cb = lum * (0.14 + 0.78 * white_top * white_top)
+
+        draw_ascii_glyph_rgb(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+            px.to_i64() - 4, py.to_i64() - 6, fl.ch, 2, cr, cg, cb, lum * 0.68, lum * white_top * 0.34)
+    }
+
+    // Step & draw incandescent impact splashes + rising mini ember sparks where letters hit the ASCII pile!
+    for i in 0u64..MAX_SPLASHES {
+        let sp = e.splashes[i]
+        if !sp.active { continue }
+        let age = sp.age + dt
+        if age >= sp.life { e.splashes[i].active = false; continue }
+        e.splashes[i].age = age
+        let t = age / sp.life
+        let fade = (1.0 - t) * (1.0 - t) * sp.power
+        let rad = 2.4 + t * 9.0
+        draw_glow_disc_rgb(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+            sp.x, sp.y, rad * 0.62,
+            fade, fade * 0.46, fade * 0.52, fade * 1.35, fade * 0.85)
+        // 3 tiny radial crimson sparks rebounding off the ASCII pile crest on impact!
+        for sk in 0u64..3u64 {
+            let ang = -2.35 + sk.to_f32() * 0.78
+            let dist = t * 18.0
+            let sx = sp.x + std.f32.cos(ang) * dist
+            let sy = sp.y + std.f32.sin(ang) * dist + t * t * 10.0
+            draw_glow_disc_rgb(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+                sx, sy, 1.3 * (1.0 - t * 0.5),
+                fade, fade * 0.25, fade * 0.32, fade * 0.45, 0.0)
+        }
+    }
+
+    // 10. Secondary graceful stream of red blood cells cascading out of the words -> ASCII pile & arterial conduit!
+    if active_recording && has_spoken_words {
+        let cell_rate = if has_frontier { 13.0 } else { 4.0 + analyzer.smooth_rms * 10.0 }
+        e.cell_accum = e.cell_accum + dt * cell_rate
+        while e.cell_accum >= 1.0 {
+            e.cell_accum = e.cell_accum - 1.0
+            e.spawn_falling_cell(word_fall_x_pt + 12.0, word_fall_y_pt, analyzer.smooth_rms)
+        }
+    } else {
+        e.cell_accum = 0.0
+    }
+    for i in 0u64..MAX_FALL_CELLS {
+        let fc = e.fall_cells[i]
+        if !fc.active { continue }
+        let age = fc.age + dt
+        if age >= fc.life { e.fall_cells[i].active = false; continue }
+        e.fall_cells[i].age = age
+        let t = age / fc.life
+        let u = t * t * (2.2 - 1.2 * t)
+        let (bx, by, tx, ty) = eval_cubic(fc.p0x, fc.p0y, fc.p1x, fc.p1y, fc.p2x, fc.p2y, fc.p3x, fc.p3y, u)
+        let env = std.f32.sin(t * PI_F)
+        let flutter = std.f32.sin(age * 6.5 + fc.phase) * fc.drift_amp * env
+        let lum = clamp01(std.f32.pow(env, 0.58) * fc.brightness * 1.10)
+        let rx = fc.size * (0.95 + 0.42 * env)
+        draw_blood_cell(mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, bx + flutter * 0.4, by + flutter, tx, ty, rx, rx * 0.60, lum, 0.62)
+    }
+
+    // 11. Shimmering crimson-to-ivory materializing frontier word at top-left!
+    if frontier_bytes.len > 0u64 && frontier_progress < 0.99 {
+        draw_frontier_dissolve(
+            mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+            frontier_bytes, frontier_x_pt, frontier_y_pt, frontier_progress, time_s,
+        )
+    }
+
+    // 12. Top-right pulsing arterial scarlet recording dot (`•` beside `0:04`) + synced heartbeat ripple ring!
+    let dot_pulse = if active_recording { 0.64 + 0.36 * e.heart_pump } else { 0.30 }
+    draw_glow_disc_rgb(
+        mut e.frame_rgba, e.card_mask, mut e.bloom_r_a, mut e.bloom_w_a,
+        984.0, 74.0, 5.2,
+        dot_pulse, dot_pulse * 0.12, dot_pulse * 0.20,
+        dot_pulse * 1.20, dot_pulse * 0.32,
+    )
+    if active_recording {
+        let ring_r = 7.0 + e.idle_phase * 13.0
+        let ring_a = (1.0 - e.idle_phase) * (1.0 - e.idle_phase) * (0.38 + e.heart_pump * 0.48)
+        for ri in 0u64..24u64 {
+            let ang = (ri.to_f32() / 24.0) * 2.0 * PI_F
+            let rx = 984.0 + std.f32.cos(ang) * ring_r
+            let ry = 74.0 + std.f32.sin(ang) * ring_r
+            add_pixel_rgb(mut e.frame_rgba, e.card_mask, rx.to_i64(), ry.to_i64(), ring_a, ring_a * 0.14, ring_a * 0.22)
+        }
+    }
+
+    // 13. Dual-channel cinematic Gaussian bloom (wide arterial ruby + tight rose-white core!)
+    blur_bloom_pass(mut e.bloom_r_a, mut e.bloom_r_b, 3)
+    blur_bloom_pass(mut e.bloom_r_a, mut e.bloom_r_b, 7)
+    blur_bloom_pass(mut e.bloom_w_a, mut e.bloom_w_b, 3)
+
+    // 14. Bilinear filmic additive bloom composite!
+    let y0: u64 = 16u64
+    let y1: u64 = BUF_H - 16u64
+    let x0: u64 = 16u64
+    let x1: u64 = BUF_W - 16u64
+    for y in y0..y1 {
+        let fy = y.to_f32() * 0.25 - 0.5
+        let by0 = if fy < 0.0 { 0u64 } else { fy.to_u64() }
+        let by1 = if by0 + 1u64 < BLOOM_H { by0 + 1u64 } else { BLOOM_H - 1u64 }
+        let ty = clamp01(fy - by0.to_f32())
+        let r0 = by0 * BLOOM_W
+        let r1 = by1 * BLOOM_W
+
+        for x in x0..x1 {
+            let pidx = y * BUF_W + x
+            let m = e.card_mask[pidx]
+            if m == 0u8 { continue }
+            let fx = x.to_f32() * 0.25 - 0.5
+            let bx0 = if fx < 0.0 { 0u64 } else { fx.to_u64() }
+            let bx1 = if bx0 + 1u64 < BLOOM_W { bx0 + 1u64 } else { BLOOM_W - 1u64 }
+            let tx = clamp01(fx - bx0.to_f32())
+
+            let br00 = e.bloom_r_a[r0 + bx0]
+            let br10 = e.bloom_r_a[r0 + bx1]
+            let br01 = e.bloom_r_a[r1 + bx0]
+            let br11 = e.bloom_r_a[r1 + bx1]
+            let gr = (br00 + (br10 - br00) * tx) + ((br01 + (br11 - br01) * tx) - (br00 + (br10 - br00) * tx)) * ty
+
+            let bw00 = e.bloom_w_a[r0 + bx0]
+            let bw10 = e.bloom_w_a[r0 + bx1]
+            let bw01 = e.bloom_w_a[r1 + bx0]
+            let bw11 = e.bloom_w_a[r1 + bx1]
+            let gw = (bw00 + (bw10 - bw00) * tx) + ((bw01 + (bw11 - bw01) * tx) - (bw00 + (bw10 - bw00) * tx)) * ty
+
+            if gr > 0.004 || gw > 0.004 {
+                let mf = m.to_f32() / 255.0
+                let ar = (1.0 - std.f32.exp(-gr * 1.62)) * 192.0 * mf
+                let aw = (1.0 - std.f32.exp(-gw * 1.55)) * 155.0 * mf
+                let off = pidx * 4u64
+                e.frame_rgba[off] = clamp_u8_f32(e.frame_rgba[off].to_f32() + ar * 1.00 + aw * 1.00)
+                e.frame_rgba[off + 1u64] = clamp_u8_f32(e.frame_rgba[off + 1u64].to_f32() + ar * 0.08 + aw * 0.78)
+                e.frame_rgba[off + 2u64] = clamp_u8_f32(e.frame_rgba[off + 2u64].to_f32() + ar * 0.15 + aw * 0.85)
+            }
+        }
+    }
+}

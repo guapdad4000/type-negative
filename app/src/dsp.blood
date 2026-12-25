@@ -1,0 +1,298 @@
+namespace type_negative
+
+// Pure-Blood studio-calibrated real-time DSP analyzer with Automatic Gain Control (AGC):
+//  - Handles pro ultra-low-noise audio interfaces (e.g. Scarlett 4i4 ~0.00004 RMS floor) AND webcams
+//  - Extracts 3 vocal frequency bands (bass thump, mid formants, high sibilant sparkle)
+//  - Fires crisp syllable-onset `voice_punch` impulses for the beating anatomical Heart & vein shockwaves
+//  - Exposes a 64-point live PCM waveform (`wave64`) for the pulsing arterial oscilloscope conduit!
+
+pub const FFT_N: u64 = 256u64
+pub const SPECTRUM_COLS: u64 = 64u64
+pub const WAVE_N: u64 = 64u64
+priv const TAU: f32 = 6.283185307179586
+
+pub struct AudioAnalyzer {
+    pub re: Vec<f32>
+    pub im: Vec<f32>
+    pub hann: Vec<f32>
+    pub cols: Vec<f32>
+    pub target_cols: Vec<f32>
+    pub wave64: Vec<f32>
+    pub rms: f32
+    pub noise_floor: f32
+    pub peak_env: f32
+    pub smooth_rms: f32
+    pub slow_rms: f32
+    pub bass_energy: f32
+    pub mid_energy: f32
+    pub high_energy: f32
+    pub voice_punch: f32
+    pub peak_col: f32
+    pub speaking: bool
+    pub demo_energy: f32
+}
+
+pub fn AudioAnalyzer.new() -> AudioAnalyzer {
+    let re: Vec<f32> = Vec.filled<f32>(FFT_N, 0.0)
+    let im: Vec<f32> = Vec.filled<f32>(FFT_N, 0.0)
+    let hann: Vec<f32> = Vec.filled<f32>(FFT_N, 0.0)
+    for i in 0u64..FFT_N {
+        let phase = TAU * i.to_f32() / (FFT_N - 1u64).to_f32()
+        hann[i] = 0.5 * (1.0 - std.f32.cos(phase))
+    }
+    let cols: Vec<f32> = Vec.filled<f32>(SPECTRUM_COLS, 0.04)
+    let target_cols: Vec<f32> = Vec.filled<f32>(SPECTRUM_COLS, 0.04)
+    let wave64: Vec<f32> = Vec.filled<f32>(WAVE_N, 0.0)
+    AudioAnalyzer {
+        re, im, hann, cols, target_cols, wave64,
+        rms: 0.0,
+        noise_floor: 0.00035,
+        peak_env: 0.018,
+        smooth_rms: 0.0,
+        slow_rms: 0.0,
+        bass_energy: 0.0,
+        mid_energy: 0.0,
+        high_energy: 0.0,
+        voice_punch: 0.0,
+        peak_col: 0.5,
+        speaking: false,
+        demo_energy: 0.0,
+    }
+}
+
+priv fn bit_reverse_next(j_in: u64, n: u64) -> u64 {
+    let j = j_in
+    let bit = n >> 1u64
+    while (j & bit) != 0u64 {
+        j = j ^ bit
+        bit = bit >> 1u64
+    }
+    j ^ bit
+}
+
+priv fn fft_inplace(mut re: Vec<f32>, mut im: Vec<f32>, n: u64) {
+    let j: u64 = 0u64
+    for i in 1u64..n {
+        j = bit_reverse_next(j, n)
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    let len: u64 = 2u64
+    while len <= n {
+        let half = len >> 1u64
+        let ang_step = -TAU / len.to_f32()
+        for k in 0u64..half {
+            let ang = ang_step * k.to_f32()
+            let wr = std.f32.cos(ang)
+            let wi = std.f32.sin(ang)
+            let base: u64 = 0u64
+            while base < n {
+                let i0 = base + k
+                let i1 = i0 + half
+                let r1 = re[i1]
+                let m1 = im[i1]
+                let tr = wr * r1 - wi * m1
+                let ti = wr * m1 + wi * r1
+                re[i1] = re[i0] - tr
+                im[i1] = im[i0] - ti
+                re[i0] = re[i0] + tr
+                im[i0] = im[i0] + ti
+                base = base + len
+            }
+        }
+        len = len << 1u64
+    }
+}
+
+priv fn clamp01(v: f32) -> f32 {
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+/// Feeds live 16 kHz mono PCM samples (uses the most recent 256 samples) with studio-calibrated AGC!
+pub fn AudioAnalyzer.update_pcm(mut a: AudioAnalyzer, pcm: [f32], n_samples: u64, time_s: f32, dt: f32) {
+    let start: u64 = if n_samples > FFT_N { n_samples - FFT_N } else { 0u64 }
+    let sum_sq: f32 = 0.0
+    for i in 0u64..FFT_N {
+        let s: f32 = if start + i < n_samples { pcm[start + i] } else { 0.0 }
+        sum_sq = sum_sq + s * s
+        a.re[i] = s * a.hann[i]
+        a.im[i] = 0.0
+    }
+    a.rms = std.f32.sqrt(sum_sq / FFT_N.to_f32())
+
+    // Ultra-clean adaptive noise floor (handles Scarlett 4i4 at 0.00004 up to noisy mics at 0.015)
+    if a.rms < a.noise_floor {
+        a.noise_floor = a.noise_floor + (a.rms - a.noise_floor) * clamp01(dt * 6.0)
+    } else if a.rms < a.noise_floor * 2.2 {
+        a.noise_floor = a.noise_floor + (a.rms - a.noise_floor) * clamp01(dt * 0.4)
+    }
+    if a.noise_floor < 0.00004 { a.noise_floor = 0.00004 }
+    if a.noise_floor > 0.012 { a.noise_floor = 0.012 }
+
+    let gate = if a.noise_floor * 3.6 > 0.00095 { a.noise_floor * 3.6 } else { 0.00095 }
+    let clean_sig = if a.rms > gate { a.rms - gate } else { 0.0 }
+
+    // Automatic Gain Control (AGC): tracks your real speaking peak without over-amplifying room silence!
+    if clean_sig > a.peak_env {
+        a.peak_env = a.peak_env + (clean_sig - a.peak_env) * clamp01(dt * 12.0)
+    } else {
+        a.peak_env = a.peak_env + (0.022 - a.peak_env) * clamp01(dt * 0.22)
+    }
+    if a.peak_env < 0.018 { a.peak_env = 0.018 }
+
+    let norm = clean_sig / a.peak_env
+    let boosted = clamp01(std.f32.pow(norm * 1.15, 0.58))
+
+    // Capture normalized 64-point oscilloscope waveform (silently settles flat when below gate!)
+    let agc_gain = 0.42 / a.peak_env
+    let wave_gate = if clean_sig > 0.0 { 1.0 } else { 0.0 }
+    for wi in 0u64..WAVE_N {
+        let idx = start + wi * 4u64
+        let raw_s: f32 = if idx < n_samples { pcm[idx] } else { 0.0 }
+        let scaled = raw_s * agc_gain * wave_gate
+        let clamped = if scaled < -1.0 { -1.0 } else if scaled > 1.0 { 1.0 } else { scaled }
+        a.wave64[wi] = a.wave64[wi] * 0.35 + clamped * 0.65
+    }
+
+    let atk = if boosted > a.smooth_rms { 32.0 } else { 11.5 }
+    a.smooth_rms = a.smooth_rms + (boosted - a.smooth_rms) * clamp01(dt * atk)
+    a.slow_rms = a.slow_rms + (boosted - a.slow_rms) * clamp01(dt * 3.5)
+
+    // Hair-trigger syllable onset impulse!
+    let onset = boosted - a.slow_rms * 0.65
+    let kick_target = if onset > 0.06 { clamp01(onset * 2.15) } else { 0.0 }
+    let decayed = a.voice_punch * std.f32.exp(-dt * 7.2)
+    a.voice_punch = if kick_target > decayed { kick_target } else { decayed }
+    // Clean hysteresis so room noise never false-triggers speaking while holding PTT in silence!
+    if a.speaking {
+        if a.smooth_rms < 0.075 { a.speaking = false }
+    } else {
+        if a.smooth_rms > 0.135 { a.speaking = true }
+    }
+
+    fft_inplace(mut a.re, mut a.im, FFT_N)
+
+    // Compute 3-band voice energies normalized by AGC peak_env
+    let inv_scale = 1.0 / (a.peak_env * 82.0)
+    let bass_acc: f32 = 0.0
+    for b in 2u64..7u64 {
+        bass_acc = bass_acc + std.f32.sqrt(a.re[b] * a.re[b] + a.im[b] * a.im[b])
+    }
+    let mid_acc: f32 = 0.0
+    for b in 7u64..26u64 {
+        mid_acc = mid_acc + std.f32.sqrt(a.re[b] * a.re[b] + a.im[b] * a.im[b])
+    }
+    let hi_acc: f32 = 0.0
+    for b in 26u64..68u64 {
+        hi_acc = hi_acc + std.f32.sqrt(a.re[b] * a.re[b] + a.im[b] * a.im[b])
+    }
+    let b_t = clamp01(std.f32.pow((bass_acc / 5.0) * inv_scale, 0.62))
+    let m_t = clamp01(std.f32.pow((mid_acc / 19.0) * inv_scale * 1.4, 0.62))
+    let h_t = clamp01(std.f32.pow((hi_acc / 42.0) * inv_scale * 2.2, 0.62))
+    a.bass_energy = a.bass_energy + (b_t - a.bass_energy) * clamp01(dt * 22.0)
+    a.mid_energy = a.mid_energy + (m_t - a.mid_energy) * clamp01(dt * 22.0)
+    a.high_energy = a.high_energy + (h_t - a.high_energy) * clamp01(dt * 24.0)
+
+    let half_c = (SPECTRUM_COLS / 2u64).to_f32()
+    let max_val: f32 = 0.0
+    let max_pos: f32 = 0.5
+
+    for c in 0u64..SPECTRUM_COLS {
+        let u = c.to_f32() / (SPECTRUM_COLS - 1u64).to_f32()
+        let dist = std.f32.abs(c.to_f32() - (half_c - 0.5)) / half_c
+
+        let bin_f = 2.0 + dist * 46.0
+        let bin0 = bin_f.to_u64()
+        let bin1 = if bin0 + 1u64 < 120u64 { bin0 + 1u64 } else { bin0 }
+        let frac = bin_f - bin0.to_f32()
+        let m0 = std.f32.sqrt(a.re[bin0] * a.re[bin0] + a.im[bin0] * a.im[bin0]) * inv_scale
+        let m1 = std.f32.sqrt(a.re[bin1] * a.re[bin1] + a.im[bin1] * a.im[bin1]) * inv_scale
+        let mag = clamp01(std.f32.pow((m0 * (1.0 - frac) + m1 * frac) * 1.8, 0.60))
+
+        let spire = std.f32.exp(-dist * dist * 9.5) * 0.56
+        let body = std.f32.exp(-dist * dist * 3.6) * 0.44
+        let skirt = std.f32.exp(-dist * dist * 1.4) * 0.16
+        let env = spire + body + skirt
+
+        // Quiet low glowing ember base vs towering full-height vocal mountain!
+        let idle = 0.12 + 0.03 * std.f32.sin(time_s * 3.0 + u * 7.0)
+        let live_drive = a.smooth_rms * (0.48 + 0.58 * mag) + a.voice_punch * 0.34 * (1.0 - dist * 0.35)
+        let target = clamp01(env * (idle + live_drive * 1.24))
+        a.target_cols[c] = target
+    }
+
+    for c in 0u64..SPECTRUM_COLS {
+        let prev = if c > 0u64 { a.target_cols[c - 1u64] } else { a.target_cols[c] }
+        let curr = a.target_cols[c]
+        let next = if c + 1u64 < SPECTRUM_COLS { a.target_cols[c + 1u64] } else { a.target_cols[c] }
+        let spatial = prev * 0.22 + curr * 0.56 + next * 0.22
+        let k = if spatial > a.cols[c] { clamp01(dt * 28.0) } else { clamp01(dt * 11.5) }
+        let v = a.cols[c] + (spatial - a.cols[c]) * k
+        a.cols[c] = v
+        if v > max_val {
+            max_val = v
+            max_pos = c.to_f32() / (SPECTRUM_COLS - 1u64).to_f32()
+        }
+    }
+    a.peak_col = a.peak_col + (max_pos - a.peak_col) * clamp01(dt * 12.0)
+}
+
+/// Synthetic realistic voice cadence for `--demo` / `--headless-render` visual previews.
+pub fn AudioAnalyzer.update_demo(mut a: AudioAnalyzer, time_s: f32, dt: f32, active_speech: bool) {
+    let syllable = 0.5 + 0.5 * std.f32.sin(time_s * 10.5) * std.f32.cos(time_s * 4.3)
+    let phrase = 0.55 + 0.45 * std.f32.sin(time_s * 2.1 + 0.6)
+    let drive = if active_speech { 0.48 + 0.52 * syllable * phrase } else { 0.08 + 0.05 * std.f32.sin(time_s * 2.5) }
+    a.demo_energy = drive
+    let prev = a.smooth_rms
+    a.smooth_rms = a.smooth_rms + (drive - a.smooth_rms) * clamp01(dt * 15.0)
+    a.rms = a.smooth_rms * 0.16
+    a.bass_energy = clamp01(a.smooth_rms * (0.75 + 0.25 * std.f32.sin(time_s * 6.0)))
+    a.mid_energy = a.smooth_rms
+    a.high_energy = clamp01(a.smooth_rms * (0.65 + 0.35 * std.f32.cos(time_s * 14.0)))
+
+    // Synthetic live voice oscilloscope wave along the arterial conduit!
+    for wi in 0u64..WAVE_N {
+        let u = wi.to_f32() / (WAVE_N - 1u64).to_f32()
+        let env = std.f32.sin(u * 3.14159265)
+        let w = std.f32.sin(u * 26.0 - time_s * 22.0) * 0.6
+            + std.f32.sin(u * 47.0 - time_s * 34.0) * 0.4
+        a.wave64[wi] = w * env * (0.14 + a.smooth_rms * 0.85)
+    }
+
+    let rise = a.smooth_rms - prev
+    let decayed = a.voice_punch * std.f32.exp(-dt * 6.5)
+    let kick = if active_speech { clamp01(syllable * 0.88 + (if rise > 0.0 { rise * 6.0 } else { 0.0 })) } else { 0.0 }
+    a.voice_punch = if kick > decayed { kick } else { decayed }
+    a.speaking = active_speech
+
+    let shift = 0.04 * std.f32.sin(time_s * 2.3)
+    let max_val: f32 = 0.0
+    let max_pos: f32 = 0.5
+
+    for c in 0u64..SPECTRUM_COLS {
+        let u = c.to_f32() / (SPECTRUM_COLS - 1u64).to_f32()
+        let dist = std.f32.abs(u - (0.5 + shift)) * 2.0
+        let spire = std.f32.exp(-dist * dist * 9.5) * 0.56
+        let body = std.f32.exp(-dist * dist * 3.6) * 0.44
+        let skirt = std.f32.exp(-dist * dist * 1.4) * 0.16
+        let env = spire + body + skirt
+        let w1 = 0.5 + 0.5 * std.f32.sin(time_s * 12.0 + c.to_f32() * 0.62)
+        let w2 = 0.5 + 0.5 * std.f32.cos(time_s * 7.8 - c.to_f32() * 1.05)
+        let formant = 0.72 + 0.28 * (w1 * 0.6 + w2 * 0.4)
+        let target = clamp01(env * (0.22 + a.smooth_rms * 1.04 * formant))
+        let k = if target > a.cols[c] { clamp01(dt * 18.0) } else { clamp01(dt * 11.0) }
+        let v = a.cols[c] + (target - a.cols[c]) * k
+        a.cols[c] = v
+        if v > max_val {
+            max_val = v
+            max_pos = u
+        }
+    }
+    a.peak_col = a.peak_col + (max_pos - a.peak_col) * clamp01(dt * 10.0)
+}

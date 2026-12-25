@@ -1,0 +1,21 @@
+# Compiled binaries & build artifacts
+/type-negative
+/whisperflow
+*.o
+*.a
+*.so
+*.so.*
+.blood/
+.blood-cache/
+build/
+target/
+
+# Upstream Blood UI workspace packages (fetched automatically by scripts/fetch-blood-ui.sh)
+/pkg/
+
+# Local Whisper models & user data
+*.bin
+*.gguf
+*.wav
+history.jsonl
+.DS_Store

@@ -1,0 +1,935 @@
+namespace type_negative
+
+@derive(Copy, Eq, Show)
+pub enum AppPhase {
+    IdleHidden
+    Recording
+    Finalizing
+    Demo
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Stop
+    Cancel
+    ToggleMode
+    ToggleModel
+    Quit
+}
+
+pub struct UiState {
+    pub img: ui.ImageId
+    pub mode: VisualMode
+    pub phase: AppPhase
+    pub line1: str
+    pub line2: str
+    pub has_text: bool
+    pub timer_str: str
+    pub model_label: str
+    pub listen_pulse: f32
+    pub pending_action: u8 // 0=none, 1=stop, 2=cancel, 3=toggle_mode, 4=toggle_model, 5=quit
+}
+
+priv fn str_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    for i in 0u64..s.len() {
+        out.push(s.byte(i))
+    }
+    out
+}
+
+priv fn format_timer(elapsed_ms: u64) -> str {
+    let secs = elapsed_ms / 1000u64
+    let mins = secs / 60u64
+    let rem = secs % 60u64
+    if rem < 10u64 {
+        "${mins}:0${rem}"
+    } else {
+        "${mins}:${rem}"
+    }
+}
+
+priv fn default_socket_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(dir) && dir.len() > 0u64 {
+        "${dir}/type-negative.sock"
+    } else {
+        "/tmp/type-negative.sock"
+    }
+}
+
+priv fn default_model_path(use_small: bool) -> str needs { std.sys.Env } {
+    if !use_small {
+        if std.sys.Env.var("TYPE_NEGATIVE_MODEL") is .Some(env_m) && env_m.len() > 0u64 {
+            return env_m
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? "."
+    if use_small {
+        "${home}/.local/share/type-negative/models/ggml-small.en.bin"
+    } else {
+        "${home}/.local/share/type-negative/models/ggml-base.en-q5_1.bin"
+    }
+}
+
+priv fn history_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "${home}/.local/share/type-negative/history.jsonl"
+}
+
+/// Splits `settled` into up to 2 display lines (kept under `max_w` pt using native HarfBuzz width)
+/// and returns `(line1, line2, cursor_x_pt, cursor_y_pt)` where the next frontier word should appear.
+priv fn wrap_two_lines(
+    sh: ui.Window,
+    settled: str,
+    frontier: str,
+    max_w: f32,
+) -> (str, str, f32, f32) needs { ui.WindowHost } {
+    let text_x: f32 = 36.0
+    let line1_y: f32 = 30.0
+    let line2_y: f32 = 56.0
+    let font_pt: f32 = 16.5
+
+    if settled.is_empty() {
+        return ("", "", text_x, line1_y)
+    }
+
+    let words = settled.split(" ")
+    let lines: Vec<str> = []
+    let cur = ""
+    for wi in 0u64..words.len() {
+        let w = words[wi].clone()
+        if w.is_empty() { continue }
+        if cur.is_empty() {
+            cur = w
+        } else {
+            let cand = "${cur} ${w}"
+            let cw = sh.measure_text(cand, font_pt, 0u8, "")
+            if cw <= max_w {
+                cur = cand
+            } else {
+                lines.push(cur)
+                cur = w
+            }
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur)
+    }
+
+    let n = lines.len()
+    let l1 = if n >= 2u64 { lines[n - 2u64].clone() } else if n == 1u64 { lines[0u64].clone() } else { "" }
+    let l2 = if n >= 2u64 { lines[n - 1u64].clone() } else { "" }
+
+    let front_w = if frontier.is_empty() { 0.0 } else { sh.measure_text(frontier, font_pt, 0u8, "") }
+    if l2.is_empty() {
+        let l1_w = sh.measure_text("${l1} ", font_pt, 0u8, "")
+        if l1_w + front_w <= max_w {
+            return (l1, "", text_x + l1_w, line1_y)
+        } else {
+            return (l1, "", text_x, line2_y)
+        }
+    } else {
+        let l2_w = sh.measure_text("${l2} ", font_pt, 0u8, "")
+        if l2_w + front_w <= max_w {
+            return (l1, l2, text_x + l2_w, line2_y)
+        } else {
+            return (l2, "", text_x, line2_y)
+        }
+    }
+}
+
+priv fn split_last_word(s: str) -> (str, str) {
+    let trimmed = s.trim()
+    if trimmed.is_empty() { return ("", "") }
+    let words = trimmed.split(" ")
+    if words.len() <= 1u64 {
+        return ("", trimmed)
+    }
+    let prefix = ""
+    let last_ix = words.len() - 1u64
+    for i in 0u64..last_ix {
+        let w = words[i].clone()
+        if w.is_empty() { continue }
+        if prefix.is_empty() { prefix = w } else { prefix = "${prefix} ${w}" }
+    }
+    (prefix, words[last_ix].clone())
+}
+
+/// Normalizes a word for change detection (lowercase ASCII, strips surrounding punctuation)
+/// so Whisper toggling `"weird"` -> `"weird."` while silent never re-triggers word animation!
+priv fn norm_word_key(s: str) -> str {
+    let raw = str_bytes(s)
+    let out: Vec<u8> = Vec.with_capacity<u8>(raw.len())
+    for i in 0u64..raw.len() {
+        let c = raw[i]
+        if c >= 65u8 && c <= 90u8 {
+            out.push(c + 32u8)
+        } else if (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 39u8 {
+            out.push(c)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn count_words(s: str) -> u64 {
+    let trimmed = s.trim()
+    if trimmed.is_empty() { return 0u64 }
+    let parts = trimmed.split(" ")
+    let c: u64 = 0u64
+    for i in 0u64..parts.len() {
+        if !parts[i].is_empty() { c = c + 1u64 }
+    }
+    c
+}
+
+priv fn draw_popup(s: UiState, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Cancel)
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Stop)
+    v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.ToggleMode)
+    v.key(ui.KeyIn.Char { ch: 109u32 }, ui.Mods {}, Msg.ToggleModel) // 'm'
+    v.key(ui.KeyIn.Char { ch: 113u32 }, ui.Mods { cmd: true }, Msg.Quit)
+
+    let text_col = ui.Color.srgb(245u8, 236u8, 238u8, 1.0)
+    let listen_alpha = 0.56 + 0.30 * s.listen_pulse
+    let muted_col = ui.Color.srgb(168u8, 118u8, 128u8, listen_alpha)
+    let timer_col = ui.Color.srgb(174u8, 128u8, 138u8, 0.92)
+
+    let transcript_style = v.style(ui.Style {
+        color: .Some(text_col)
+        font: ui.Font { size_pt: 16.5, face: ui.FACE_REGULAR, line_height: 24.0 }
+    })
+    let placeholder_style = v.style(ui.Style {
+        color: .Some(muted_col)
+        font: ui.Font { size_pt: 16.5, face: ui.FACE_REGULAR }
+    })
+    let timer_style = v.style(ui.Style {
+        color: .Some(timer_col)
+        font: ui.Font { size_pt: 13.0, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
+    })
+    let mode_chip_style = v.style(ui.Style {
+        radius: 12.0
+        bg: .Some(ui.Color.srgb(42u8, 13u8, 19u8, 0.68))
+        hover_bg: .Some(ui.Color.srgb(74u8, 18u8, 28u8, 0.92))
+        pressed_bg: .Some(ui.Color.srgb(104u8, 22u8, 36u8, 1.0))
+    })
+    let mode_label_style = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(235u8, 135u8, 152u8, 0.85))
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_TABULAR_MONO }
+    })
+    // Transparent clickable hit target sitting cleanly over the bottom-right beating anatomical Heart!
+    let heart_stop_hit = v.style(ui.Style {
+        radius: 40.0
+        bg: .Some(ui.Color.srgb(255u8, 30u8, 56u8, 0.0))
+        hover_bg: .Some(ui.Color.srgb(255u8, 36u8, 66u8, 0.14))
+        pressed_bg: .Some(ui.Color.srgb(255u8, 50u8, 80u8, 0.26))
+    })
+
+    v.stack("root", ui.Box { w: .Fixed { pt: LOGICAL_W.to_f32() }, h: .Fixed { pt: LOGICAL_H.to_f32() } }) { mut v =>
+        // Layer 0: 2x HiDPI Vulkan Blood Circulatory UI (mountain, falling cells, heart stop button, pumping vein)
+        v.image("backdrop", ui.Size { w: LOGICAL_W.to_f32(), h: LOGICAL_H.to_f32() }, s.img)
+
+        // Layer 1: Native FreeType/HarfBuzz HUD overlay
+        v.col("hud", ui.Box {
+            w: .Fill
+            h: .Fill
+            pad: ui.Insets { left: 36.0, top: 30.0, right: 24.0, bottom: 20.0 }
+        }) { mut v =>
+            // Top bar: Live transcript (exact 26pt line rows) + tabular timer right of arterial dot
+            v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, align: .Start }) { mut v =>
+                v.col("text_col", ui.Box { w: .Fill, h: .Fixed { pt: 54.0 }, gap: 0.0 }) { mut v =>
+                    if !s.has_text {
+                        let ph = if s.phase is AppPhase.Finalizing { "Transcribing..." } else { "Listening..." }
+                        v.row("ph_row", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Start }) { mut v =>
+                            v.text("placeholder", ph, placeholder_style)
+                        }
+                    } else {
+                        v.row("l1_row", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Start }) { mut v =>
+                            if !s.line1.is_empty() {
+                                v.text("line1", s.line1, transcript_style)
+                            }
+                        }
+                        v.row("l2_row", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Start }) { mut v =>
+                            if !s.line2.is_empty() {
+                                v.text("line2", s.line2, transcript_style)
+                            }
+                        }
+                    }
+                }
+                v.row("timer_wrap", ui.Box { w: .Fixed { pt: 68.0 }, h: .Hug, justify: .End, pad: ui.Insets { left: 0.0, top: 2.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                    v.text("timer", s.timer_str, timer_style)
+                }
+            }
+
+            // Middle open space over the audio-reactive crimson mountain & falling blood cell stream
+            v.col("mid", ui.Box { w: .Fill, h: .Fill }) { mut _v => }
+
+            // Bottom bar: Tiny corner A/B badge (left) + clickable Beating Anatomical Heart Stop Zone (right)
+            v.row("bot", ui.Box { w: .Fill, h: .Fixed { pt: 80.0 }, align: .End }) { mut v =>
+                let mode_txt = match s.mode {
+                    VisualMode.Ascii => "A"
+                    VisualMode.Cells => "B"
+                }
+                v.row("mode_wrap", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                    v.row("mode_btn", ui.Box {
+                        w: .Fixed { pt: 24.0 }
+                        h: .Fixed { pt: 24.0 }
+                        align: .Center
+                        justify: .Center
+                        style: mode_chip_style
+                    }) { mut v =>
+                        v.on_click(Msg.ToggleMode)
+                        v.text("mode_lbl", mode_txt, mode_label_style)
+                    }
+                }
+                v.col("bot_spacer", ui.Box { w: .Fill, h: .Hug }) { mut _v => }
+                // The beating physical anatomical heart IS the clickable Stop button!
+                v.row("heart_stop_btn", ui.Box {
+                    w: .Fixed { pt: 82.0 }
+                    h: .Fixed { pt: 80.0 }
+                    style: heart_stop_hit
+                }) { mut v =>
+                    v.on_click(Msg.Stop)
+                }
+            }
+        }
+    }
+}
+
+priv fn on_msg(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        Msg.Stop => { s.pending_action = 1u8 }
+        Msg.Cancel => { s.pending_action = 2u8 }
+        Msg.ToggleMode => { s.pending_action = 3u8 }
+        Msg.ToggleModel => { s.pending_action = 4u8 }
+        Msg.Quit => { s.pending_action = 5u8; cmds.quit() }
+    }
+    cmds
+}
+
+priv fn demo_phrase_at(elapsed_s: f32) -> (str, str, f32, bool) {
+    let t = elapsed_s - (std.f32.floor(elapsed_s / 6.8) * 6.8)
+    if t < 0.75 {
+        ("", "", 0.0, false)
+    } else if t < 1.50 {
+        ("Remind", "me", clamp01((t - 0.75) / 0.70), true)
+    } else if t < 2.35 {
+        ("Remind me to", "call", clamp01((t - 1.50) / 0.75), true)
+    } else if t < 3.25 {
+        ("Remind me to call Maya", "tomorrow", clamp01((t - 2.35) / 0.80), true)
+    } else if t < 4.15 {
+        ("Remind me to call Maya tomorrow", "morning,", clamp01((t - 3.25) / 0.80), true)
+    } else if t < 5.05 {
+        ("Remind me to call Maya tomorrow morning,", "then book", clamp01((t - 4.15) / 0.82), true)
+    } else if t < 6.10 {
+        ("Remind me to call Maya tomorrow morning, then book", "a quiet table", clamp01((t - 5.05) / 0.90), true)
+    } else {
+        ("Remind me to call Maya tomorrow morning, then book a quiet table.", "", 1.0, false)
+    }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(str_bytes(
+        "Type Negative — Local Open-Source Dictation in Blood (whisper.cpp + Vulkan Wayland)\n"
+    ).view_of())
+    let _ = try std.sys.Stdio.write_out(str_bytes(
+        "Usage:\n  type-negative [daemon|toggle|start|stop|cancel|demo|history|transcribe WAV|quit] [options]\nOptions:\n  --mode a|b              Visual style (a=Crimson ASCII Heart, b=Blood Cells Heart)\n  --ptt chord|ralt|f9     Push-to-Talk key (default: chord = hold Ctrl+Alt+Space)\n  --no-ptt                Disable hardware evdev push-to-talk listener\n  --model fast|small|PATH Local Whisper model (default: fast ggml-base.en-q5_1.bin)\n  --paste ctrl-v|type|copy  Delivery method after dictation\n  --once                  Dictate once and exit instead of staying warm\n  --headless-render P     Render PNG via Vulkan headless (--frames N)\n"
+    ).view_of())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, WfNative } {
+        run_cli()
+    }
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Host, ui.WindowHost, WfNative } {
+    let args = std.os.args()
+    let subcmd = "live"
+    let start_mode = VisualMode.Ascii
+    let use_small = false
+    let custom_model = ""
+    let paste_mode: i32 = 0 // 0=ctrl-v, 1=type, 2=copy
+    let ptt_enabled = true
+    let ptt_key_mode: i32 = 0 // 0=Ctrl+Alt+Space, 1=RightAlt, 2=F9
+    let run_once = false
+    let headless_mode = false
+    let demo_offset_s: f32 = 2.65
+    let wav_file = ""
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "daemon" { subcmd = "daemon" }
+        else if a == "toggle" { subcmd = "toggle" }
+        else if a == "start" { subcmd = "start" }
+        else if a == "stop" { subcmd = "stop" }
+        else if a == "cancel" { subcmd = "cancel" }
+        else if a == "quit" { subcmd = "quit" }
+        else if a == "demo" || a == "--demo" { subcmd = "demo" }
+        else if a == "history" { subcmd = "history" }
+        else if a == "transcribe" && i + 1u64 < args.len() {
+            subcmd = "transcribe"
+            i = i + 1u64
+            wav_file = args[i].clone()
+        }
+        else if a == "-h" || a == "--help" { print_usage(); return 0u8 }
+        else if a == "--once" { run_once = true }
+        else if a == "--no-ptt" { ptt_enabled = false }
+        else if a == "--ptt" && i + 1u64 < args.len() {
+            i = i + 1u64
+            let pk = args[i].clone()
+            if pk == "ralt" || pk == "rightalt" { ptt_key_mode = 1 }
+            else if pk == "f9" { ptt_key_mode = 2 }
+            else { ptt_key_mode = 0 }
+        }
+        else if a == "--demo-t" && i + 1u64 < args.len() {
+            i = i + 1u64
+            let tv = try { std.num.parse_f64(args[i].clone())? } catch { _ => 2.65 }
+            demo_offset_s = tv.to_f32()
+        }
+        else if a == "--headless-render" {
+            headless_mode = true
+            i = i + 1u64
+        } else if a == "--frames" {
+            i = i + 1u64
+        } else if a == "--mode" && i + 1u64 < args.len() {
+            i = i + 1u64
+            let mv = args[i].clone()
+            if mv == "b" || mv == "cells" || mv == "dots" { start_mode = VisualMode.Cells }
+            else { start_mode = VisualMode.Ascii }
+        } else if a == "--model" && i + 1u64 < args.len() {
+            i = i + 1u64
+            let mv = args[i].clone()
+            if mv == "small" { use_small = true }
+            else if mv == "fast" || mv == "base" { use_small = false }
+            else { custom_model = mv }
+        } else if a == "--paste" && i + 1u64 < args.len() {
+            i = i + 1u64
+            let pv = args[i].clone()
+            if pv == "type" { paste_mode = 1 }
+            else if pv == "copy" { paste_mode = 2 }
+            else { paste_mode = 0 }
+        }
+        i = i + 1u64
+    }
+
+    if subcmd == "history" {
+        let hp = history_path()
+        let content = try { std.sys.Fs.read_text(hp)? } catch { _ => "No dictation history yet.\n" }
+        let _ = try std.sys.Stdio.write_out(str_bytes(content).view_of())
+        return 0u8
+    }
+
+    if subcmd == "transcribe" {
+        let model_path = if custom_model.is_empty() { default_model_path(use_small) } else { custom_model }
+        let mp = str_bytes(model_path)
+        if WfNative.whisper_init(mp.view_of(), 16u32) != 1 {
+            std.sys.Stdio.eprintln("type-negative: failed to load model ${model_path}")
+            return 1u8
+        }
+        let out_b: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        let wp = str_bytes(wav_file)
+        let n = WfNative.transcribe_wav(wp.view_of(), mut out_b.slice_mut(0u64, 8192u64))
+        let txt = if n > 0u64 { std.text.from_utf8_lossy(out_b.view_of()[0u64..n]) } else { "" }
+        let _ = try std.sys.Stdio.write_out(str_bytes("${txt}\n").view_of())
+        WfNative.whisper_shutdown()
+        return 0u8
+    }
+
+    let sock_path = default_socket_path()
+    let sock_bytes = str_bytes(sock_path)
+
+    if subcmd == "toggle" || subcmd == "start" || subcmd == "stop" || subcmd == "cancel" || subcmd == "quit" {
+        let cmd_b = str_bytes(subcmd)
+        if WfNative.ipc_send(sock_bytes.view_of(), cmd_b.view_of()) == 1 {
+            return 0u8
+        }
+        if subcmd == "stop" || subcmd == "cancel" || subcmd == "quit" {
+            return 0u8
+        }
+        subcmd = "live"
+    }
+
+    if subcmd == "live" && !headless_mode && !run_once {
+        let tog = str_bytes("toggle")
+        if WfNative.ipc_send(sock_bytes.view_of(), tog.view_of()) == 1 {
+            return 0u8
+        }
+    }
+
+    let model_path = if custom_model.is_empty() { default_model_path(use_small) } else { custom_model }
+    let model_loaded = false
+    if subcmd != "demo" && !headless_mode {
+        let mp = str_bytes(model_path)
+        model_loaded = WfNative.whisper_init(mp.view_of(), 16u32) == 1
+        if !model_loaded {
+            std.sys.Stdio.eprintln("type-negative: warning — could not load Whisper model: ${model_path}")
+        }
+    }
+
+    let ipc_fd: i32 = if !headless_mode && subcmd != "demo" {
+        WfNative.ipc_listen(sock_bytes.view_of())
+    } else {
+        -1
+    }
+    if ipc_fd == -2 {
+        let tog = str_bytes("toggle")
+        let _ = WfNative.ipc_send(sock_bytes.view_of(), tog.view_of())
+        WfNative.whisper_shutdown()
+        return 0u8
+    }
+
+    // Start hardware evdev Push-to-Talk listener (hold keys -> record, release -> stop & paste!)
+    let ptt_active = false
+    if ptt_enabled && !headless_mode && subcmd != "demo" {
+        ptt_active = WfNative.ptt_start(ptt_key_mode) == 1
+    }
+
+    let start_hidden = (subcmd == "daemon") && !headless_mode
+    let surface_mode = ui.SurfaceMode.FloatingPanel {
+        start_hidden,
+        focus: ui.PanelFocus.NonActivating,
+    }
+    let sh = ui.Window.open(LOGICAL_W.to_f32(), LOGICAL_H.to_f32(), "Type Negative", ui.tokens.Theme.Dark, surface_mode)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("type-negative: failed to open Vulkan/Wayland window")
+        if ptt_active { WfNative.ptt_stop() }
+        if ipc_fd >= 0 { WfNative.ipc_close(ipc_fd, sock_bytes.view_of()) }
+        WfNative.whisper_shutdown()
+        return 2u8
+    }
+
+    let _ = sh.font(ui.FACE_REGULAR, "Inter", 0u8)
+    let _ = sh.font(ui.FACE_TABULAR_MONO, "JetBrains Mono", 0u8)
+
+    let engine = VisualEngine.new()
+    let analyzer = AudioAnalyzer.new()
+
+    let img_id = sh.upload_image(engine.frame_rgba.view_of(), BUF_W, BUF_H)
+    let scene = ui.Scene.open<Msg>(128u64, LOGICAL_W.to_f32(), LOGICAL_H.to_f32())
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
+        16u64,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 },
+    )
+    let text_fallback = ui.OutlineText { advance: 8.5 }
+
+    let init_phase = if subcmd == "demo" || headless_mode {
+        AppPhase.Demo
+    } else if start_hidden {
+        AppPhase.IdleHidden
+    } else {
+        AppPhase.Recording
+    }
+
+    let state = UiState {
+        img: img_id,
+        mode: start_mode,
+        phase: init_phase,
+        line1: "",
+        line2: "",
+        has_text: false,
+        timer_str: "0:00",
+        model_label: if use_small { "small" } else { "fast" },
+        listen_pulse: 0.5,
+        pending_action: 0u8,
+    }
+
+    let pcm_recent: Vec<f32> = Vec.filled<f32>(512u64, 0.0)
+    let poll_text_buf: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+    let poll_meta: Vec<u64> = Vec.filled<u64>(4u64, 0u64)
+
+    let now_ms = WfNative.mono_ms()
+    let last_frame_ms = now_ms
+    let session_start_ms = now_ms
+    let last_transcribe_ms = now_ms
+    let last_res_seq: u64 = 0u64
+    let settled_text = ""
+    let frontier_text = ""
+    let frontier_start_s: f32 = 0.0
+    let last_full_text = ""
+    let last_anim_word_key = ""
+    let last_anim_word_count: u64 = 0u64
+    let last_word_arrival_s: f32 = -10.0
+    let anim_time_s: f32 = 0.0
+    let last_demo_frontier = ""
+
+    if init_phase is AppPhase.Recording {
+        WfNative.transcribe_reset()
+        let _ = WfNative.audio_start()
+    }
+
+    let running = true
+    let headless_frame: u64 = 0u64
+
+    while running {
+        let cur_ms = WfNative.mono_ms()
+        let dt_ms = if cur_ms > last_frame_ms { cur_ms - last_frame_ms } else { 16u64 }
+        last_frame_ms = cur_ms
+
+        let dt_s: f32 = if headless_mode {
+            1.0 / 60.0
+        } else {
+            let raw = dt_ms.to_f32() / 1000.0
+            if raw < 0.004 { 0.004 } else if raw > 0.05 { 0.05 } else { raw }
+        }
+        anim_time_s = anim_time_s + dt_s
+
+        // 1a. Poll hardware evdev Push-to-Talk events (1=KEY DOWN -> START, 2=KEY UP -> STOP, 3=ESC -> CANCEL)
+        if ptt_active {
+            let ptt_ev = WfNative.ptt_poll()
+            if ptt_ev == 1 {
+                if state.phase is AppPhase.IdleHidden {
+                    state.phase = AppPhase.Recording
+                    settled_text = ""
+                    frontier_text = ""
+                    last_full_text = ""
+                    last_anim_word_key = ""
+                    last_anim_word_count = 0u64
+                    last_word_arrival_s = -10.0
+                    last_res_seq = 0u64
+                    session_start_ms = cur_ms
+                    last_transcribe_ms = cur_ms
+                    state.line1 = ""
+                    state.line2 = ""
+                    state.has_text = false
+                    state.timer_str = "0:00"
+                    WfNative.transcribe_reset()
+                    let _ = WfNative.audio_start()
+                    sh.set_visible(true)
+                    scene.invalidate()
+                }
+            } else if ptt_ev == 2 {
+                if state.phase is AppPhase.Recording {
+                    state.pending_action = 1u8
+                }
+            } else if ptt_ev == 3 {
+                if state.phase is AppPhase.Recording {
+                    state.pending_action = 2u8
+                }
+            }
+        }
+
+        // 1b. Poll local IPC socket for CLI commands (`toggle`, `start`, `stop`, `cancel`, `mode_a`, `mode_b`, `quit`)
+        if ipc_fd >= 0 {
+            let cmd = WfNative.ipc_poll(ipc_fd)
+            if cmd == 1 {
+                match state.phase {
+                    AppPhase.IdleHidden => {
+                        state.phase = AppPhase.Recording
+                        settled_text = ""
+                        frontier_text = ""
+                        last_full_text = ""
+                        last_anim_word_key = ""
+                        last_anim_word_count = 0u64
+                        last_word_arrival_s = -10.0
+                        last_res_seq = 0u64
+                        session_start_ms = cur_ms
+                        last_transcribe_ms = cur_ms
+                        state.line1 = ""
+                        state.line2 = ""
+                        state.has_text = false
+                        state.timer_str = "0:00"
+                        WfNative.transcribe_reset()
+                        let _ = WfNative.audio_start()
+                        sh.set_visible(true)
+                        scene.invalidate()
+                    }
+                    AppPhase.Recording => { state.pending_action = 1u8 }
+                    AppPhase.Demo => { state.phase = AppPhase.IdleHidden; sh.set_visible(false) }
+                    AppPhase.Finalizing => {}
+                }
+            } else if cmd == 2 {
+                if state.phase is AppPhase.IdleHidden {
+                    state.phase = AppPhase.Recording
+                    settled_text = ""
+                    frontier_text = ""
+                    last_full_text = ""
+                    last_anim_word_key = ""
+                    last_anim_word_count = 0u64
+                    last_word_arrival_s = -10.0
+                    last_res_seq = 0u64
+                    session_start_ms = cur_ms
+                    last_transcribe_ms = cur_ms
+                    state.line1 = ""
+                    state.line2 = ""
+                    state.has_text = false
+                    state.timer_str = "0:00"
+                    WfNative.transcribe_reset()
+                    let _ = WfNative.audio_start()
+                    sh.set_visible(true)
+                    scene.invalidate()
+                }
+            } else if cmd == 3 {
+                if state.phase is AppPhase.Recording { state.pending_action = 1u8 }
+            } else if cmd == 4 {
+                if state.phase is AppPhase.Recording { state.pending_action = 2u8 }
+            } else if cmd == 5 {
+                state.mode = VisualMode.Ascii
+            } else if cmd == 6 {
+                state.mode = VisualMode.Cells
+            } else if cmd == 7 {
+                running = false
+            } else if cmd == 8 {
+                state.phase = AppPhase.Demo
+                session_start_ms = cur_ms
+                sh.set_visible(true)
+                scene.invalidate()
+            }
+        }
+
+        // 2. Poll window events (fast 16ms wake while hidden so PTT feels instant, 0% GPU while hidden)
+        let wait_ms: u64 = if headless_mode {
+            0u64
+        } else if state.phase is AppPhase.IdleHidden {
+            16u64
+        } else {
+            14u64
+        }
+        let still_open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 16u64)
+            sh.poll_inputs_with(wait_ms, mut into, mut scene, mut state, text_fallback, draw_popup, on_msg)
+        }
+        if !still_open {
+            running = false
+        }
+
+        // 3. Handle UI actions (ignored during headless verification script)
+        if headless_mode {
+            state.pending_action = 0u8
+        } else if state.pending_action == 1u8 {
+            state.pending_action = 0u8
+            if state.phase is AppPhase.Recording {
+                WfNative.audio_stop()
+                state.phase = AppPhase.Finalizing
+                let triggered = WfNative.transcribe_trigger(0, 1)
+                if triggered == 0 {
+                    state.phase = AppPhase.IdleHidden
+                    if run_once { running = false } else { sh.set_visible(false) }
+                }
+            } else if state.phase is AppPhase.Demo {
+                if run_once || headless_mode { running = false }
+                else { state.phase = AppPhase.IdleHidden; sh.set_visible(false) }
+            }
+        } else if state.pending_action == 2u8 {
+            state.pending_action = 0u8
+            WfNative.audio_stop()
+            WfNative.audio_clear()
+            WfNative.transcribe_reset()
+            settled_text = ""
+            frontier_text = ""
+            last_full_text = ""
+            last_anim_word_key = ""
+            last_anim_word_count = 0u64
+            last_word_arrival_s = -10.0
+            if run_once || headless_mode || subcmd == "demo" {
+                running = false
+            } else {
+                state.phase = AppPhase.IdleHidden
+                sh.set_visible(false)
+            }
+        } else if state.pending_action == 3u8 {
+            state.pending_action = 0u8
+            state.mode = match state.mode {
+                VisualMode.Ascii => VisualMode.Cells
+                VisualMode.Cells => VisualMode.Ascii
+            }
+        } else if state.pending_action == 4u8 {
+            state.pending_action = 0u8
+            if !(state.phase is AppPhase.Finalizing) {
+                use_small = !use_small
+                state.model_label = if use_small { "small" } else { "fast" }
+                let mp = str_bytes(default_model_path(use_small))
+                let _ = WfNative.whisper_init(mp.view_of(), 16u32)
+            }
+        } else if state.pending_action == 5u8 {
+            state.pending_action = 0u8
+            running = false
+        }
+
+        if !running { break }
+        if state.phase is AppPhase.IdleHidden { continue }
+
+        // 4. Update DSP, Streaming Whisper, and Frontier Dissolve state
+        let frontier_progress: f32 = 1.0
+        let frontier_x_pt: f32 = 36.0
+        let frontier_y_pt: f32 = 30.0
+        let words_flowing: bool = false
+
+        if state.phase is AppPhase.Demo {
+            let demo_t = if headless_mode {
+                demo_offset_s + headless_frame.to_f32() / 60.0
+            } else {
+                anim_time_s
+            }
+            headless_frame = headless_frame + 1u64
+            let (d_settled, d_frontier, d_prog, d_speaking) = demo_phrase_at(demo_t)
+            analyzer.update_demo(demo_t, dt_s, d_speaking)
+            settled_text = d_settled
+            frontier_text = d_frontier
+            frontier_progress = d_prog
+            state.timer_str = format_timer(((demo_t - std.f32.floor(demo_t / 6.8) * 6.8) * 1000.0).to_u64())
+
+            let (l1, l2, fx, fy) = wrap_two_lines(sh, settled_text, frontier_text, 412.0)
+            state.line1 = l1
+            state.line2 = l2
+            state.has_text = !state.line1.is_empty() || !state.line2.is_empty() || !frontier_text.is_empty()
+            frontier_x_pt = fx
+            frontier_y_pt = fy
+            words_flowing = state.has_text && d_speaking
+
+            if frontier_text != last_demo_frontier && !frontier_text.is_empty() {
+                last_demo_frontier = frontier_text.clone()
+                let wb = str_bytes(frontier_text)
+                engine.burst_word_cascade(wb.view_of(), fx, fy + 10.0)
+            }
+        } else {
+            let got = WfNative.audio_read_recent(mut pcm_recent.slice_mut(0u64, 512u64))
+            analyzer.update_pcm(pcm_recent.view_of(), got, anim_time_s, dt_s)
+
+            let elapsed_ms = if cur_ms >= session_start_ms { cur_ms - session_start_ms } else { 0u64 }
+            state.timer_str = format_timer(elapsed_ms)
+
+            // Fast live streaming Whisper (~175 ms cadence, ~70-145 ms warm multi-segment decode on 16 threads!)
+            if state.phase is AppPhase.Recording {
+                let sample_n = WfNative.audio_sample_count()
+                if sample_n >= 4000u64 && cur_ms >= last_transcribe_ms + 175u64 {
+                    if WfNative.transcribe_trigger(1, 0) == 1 {
+                        last_transcribe_ms = cur_ms
+                    }
+                }
+            }
+
+            let n_txt = WfNative.transcribe_poll(
+                mut poll_text_buf.slice_mut(0u64, 8192u64),
+                mut poll_meta.slice_mut(0u64, 4u64),
+            )
+            let seq = poll_meta[0u64]
+            let is_final = poll_meta[1u64] == 1u64
+
+            if seq > last_res_seq {
+                last_res_seq = seq
+                let new_text = if n_txt > 0u64 {
+                    std.text.from_utf8_lossy(poll_text_buf.view_of()[0u64..n_txt])
+                } else {
+                    ""
+                }
+
+                if is_final && (state.phase is AppPhase.Finalizing) {
+                    let final_out = if !new_text.is_empty() { new_text } else { last_full_text.clone() }
+                    if !final_out.is_empty() {
+                        let fb = str_bytes(final_out)
+                        WfNative.append_history(fb.view_of(), elapsed_ms)
+                        let _ = WfNative.deliver_text(fb.view_of(), paste_mode)
+                    }
+                    WfNative.audio_clear()
+                    settled_text = ""
+                    frontier_text = ""
+                    last_full_text = ""
+                    last_anim_word_key = ""
+                    last_anim_word_count = 0u64
+                    last_word_arrival_s = -10.0
+                    if run_once {
+                        running = false
+                        break
+                    } else {
+                        state.phase = AppPhase.IdleHidden
+                        sh.set_visible(false)
+                        continue
+                    }
+                } else if !new_text.is_empty() && new_text != last_full_text {
+                    last_full_text = new_text.clone()
+                    let wcount = count_words(new_text)
+                    let (pref, last_w) = split_last_word(new_text)
+                    let wk = norm_word_key(last_w)
+                    let is_new_word = (wcount > last_anim_word_count) || (!wk.is_empty() && wk != last_anim_word_key)
+
+                    if is_new_word {
+                        last_anim_word_count = wcount
+                        last_anim_word_key = wk
+                        last_word_arrival_s = anim_time_s
+                        settled_text = pref
+                        frontier_text = last_w
+                        frontier_start_s = anim_time_s - 0.14
+                        let (_, _, fx_b, fy_b) = wrap_two_lines(sh, settled_text, frontier_text, 412.0)
+                        let wb = str_bytes(frontier_text)
+                        engine.burst_word_cascade(wb.view_of(), fx_b, fy_b + 10.0)
+                    } else if frontier_text.is_empty() {
+                        // Only punctuation/casing tweaked on an already-settled word -> update quietly, zero animation!
+                        settled_text = new_text
+                    } else {
+                        // Still mid-dissolve on the same word -> update text without restarting dissolve!
+                        settled_text = pref
+                        frontier_text = last_w
+                    }
+                }
+            }
+
+            frontier_progress = clamp01((anim_time_s - frontier_start_s) / 0.34)
+            if frontier_progress >= 0.96 && !frontier_text.is_empty() {
+                if settled_text.is_empty() {
+                    settled_text = frontier_text.clone()
+                } else {
+                    settled_text = "${settled_text} ${frontier_text}"
+                }
+                frontier_text = ""
+            }
+
+            let (l1, l2, fx, fy) = wrap_two_lines(sh, settled_text, frontier_text, 412.0)
+            state.line1 = l1
+            state.line2 = l2
+            state.has_text = !state.line1.is_empty() || !state.line2.is_empty() || !frontier_text.is_empty()
+            frontier_x_pt = fx
+            frontier_y_pt = fy
+            let recent_word = (anim_time_s - last_word_arrival_s) < 0.58
+            words_flowing = (state.phase is AppPhase.Recording) && state.has_text && recent_word && (analyzer.speaking || !frontier_text.is_empty())
+        }
+
+        state.listen_pulse = 0.5 + 0.5 * std.f32.sin(anim_time_s * 3.4)
+
+        // 5. Render Cinema-Grade Connected Circulatory Frame & Upload straight into Vulkan!
+        let fall_x_pt = if !frontier_text.is_empty() {
+            frontier_x_pt + frontier_text.len().to_f32() * 4.2
+        } else if !settled_text.is_empty() {
+            frontier_x_pt - 18.0
+        } else {
+            160.0
+        }
+        let fall_y_pt = frontier_y_pt + 12.0
+        let spoken_src = if !state.line2.is_empty() {
+            "${state.line1} ${state.line2} ${frontier_text}"
+        } else {
+            "${state.line1} ${frontier_text}"
+        }
+        let spoken_b = str_bytes(spoken_src)
+        let f_bytes = str_bytes(frontier_text)
+        engine.render_frame(
+            state.mode,
+            analyzer,
+            anim_time_s,
+            dt_s,
+            true,
+            spoken_b.view_of(),
+            fall_x_pt,
+            fall_y_pt,
+            words_flowing,
+            f_bytes.view_of(),
+            frontier_x_pt,
+            frontier_y_pt,
+            frontier_progress,
+        )
+        state.img = sh.replace_image(state.img, engine.frame_rgba.view_of(), BUF_W, BUF_H)
+
+        // 6. Step retained UI scene & present on Vulkan GPU
+        scene.invalidate()
+        let kind = scene.step_with(state, mut sh, text_fallback, draw_popup)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut scene, kind, scene.wants_frame())
+        }
+    }
+
+    sh.close()
+    if ptt_active { WfNative.ptt_stop() }
+    if ipc_fd >= 0 { WfNative.ipc_close(ipc_fd, sock_bytes.view_of()) }
+    WfNative.whisper_shutdown()
+    0u8
+}

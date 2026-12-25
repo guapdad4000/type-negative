@@ -1,0 +1,33 @@
+namespace type_negative
+
+/// Native FFI bridge to libwhisper.so, PipeWire mic capture, Unix IPC, and Wayland paste.
+pub extern service WfNative {
+    pub fn mono_ms() -> u64 = "wf_mono_ms"
+    pub fn sleep_ms(ms: u64) = "wf_sleep_ms"
+
+    pub fn whisper_init(model_path: [u8], threads: u32) -> i32 = "wf_whisper_init"
+    pub fn whisper_shutdown() = "wf_whisper_shutdown"
+
+    pub fn audio_start() -> i32 = "wf_audio_start"
+    pub fn audio_stop() = "wf_audio_stop"
+    pub fn audio_read_recent(mut dst: [f32]) -> u64 = "wf_audio_read_recent"
+    pub fn audio_sample_count() -> u64 = "wf_audio_sample_count"
+    pub fn audio_clear() = "wf_audio_clear"
+
+    pub fn transcribe_reset() = "wf_transcribe_reset"
+    pub fn transcribe_trigger(fast_mode: i32, is_final: i32) -> i32 = "wf_transcribe_trigger"
+    pub fn transcribe_poll(mut out_text: [u8], mut out_meta: [u64]) -> u64 = "wf_transcribe_poll"
+
+    pub fn ipc_listen(path: [u8]) -> i32 = "wf_ipc_listen"
+    pub fn ipc_poll(listen_fd: i32) -> i32 = "wf_ipc_poll"
+    pub fn ipc_close(listen_fd: i32, path: [u8]) = "wf_ipc_close"
+    pub fn ipc_send(path: [u8], cmd: [u8]) -> i32 = "wf_ipc_send"
+
+    pub fn ptt_start(key_mode: i32) -> i32 = "wf_ptt_start"
+    pub fn ptt_poll() -> i32 = "wf_ptt_poll"
+    pub fn ptt_stop() = "wf_ptt_stop"
+
+    pub fn deliver_text(text: [u8], paste_mode: i32) -> i32 = "wf_deliver_text"
+    pub fn append_history(text: [u8], duration_ms: u64) = "wf_append_history"
+    pub fn transcribe_wav(wav_path: [u8], mut out_buf: [u8]) -> u64 = "wf_transcribe_wav"
+}

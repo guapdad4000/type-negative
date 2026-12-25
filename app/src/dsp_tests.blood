@@ -1,0 +1,50 @@
+namespace type_negative
+
+test "audio analyzer produces peaked mountain spectrum" {
+    let a = AudioAnalyzer.new()
+    for _ in 0u64..20u64 {
+        a.update_demo(1.8, 0.016, true)
+    }
+    let center = a.cols[SPECTRUM_COLS / 2u64]
+    let edge = a.cols[0u64]
+    assert center > edge
+    assert center > 0.4
+    assert a.speaking
+}
+
+test "glyph table covers ascii mountain density ramp and letters" {
+    assert glyph_5x7(32u8) == 0u64
+    assert glyph_5x7(77u8) != 0u64 // 'M'
+    assert glyph_5x7(56u8) != 0u64 // '8'
+    assert glyph_5x7(35u8) != 0u64 // '#'
+    assert glyph_5x7(116u8) != 0u64 // 't'
+    assert density_ascii_char(0.95, 0u64) == 56u8 // '8'
+    assert density_ascii_char(0.05, 0u64) == 46u8 // '.'
+}
+
+test "format_timer and split_last_word" {
+    assert format_timer(0u64) == "0:00"
+    assert format_timer(4200u64) == "0:04"
+    assert format_timer(65000u64) == "1:05"
+    let (p1, w1) = split_last_word("Remind me to call Maya")
+    assert p1 == "Remind me to call"
+    assert w1 == "Maya"
+    let (p2, w2) = split_last_word("Hello")
+    assert p2 == ""
+    assert w2 == "Hello"
+}
+
+test "visual engine prebakes transparent margin, obsidian-oxblood core, and anatomical heart" {
+    let eng = VisualEngine.new()
+    // Corner (0, 0) outside rounded vein border must be fully transparent for Wayland ARGB
+    assert eng.base_rgba[3u64] == 0u8
+    // Center pixel inside obsidian-oxblood card must be dark and near-opaque
+    let mid_off = ((BUF_H / 2u64) * BUF_W + (BUF_W / 2u64)) * 4u64
+    assert eng.base_rgba[mid_off + 3u64] > 230u8
+    assert eng.base_rgba[mid_off] < 40u8
+    // Center of anatomical heart SDF must be strictly inside (< 0) and far corner outside (> 0)
+    let (h_in, _, _) = anatomical_heart_field(0.0, 0.1, 0.5, 0.0)
+    let (h_out, _, _) = anatomical_heart_field(1.5, 1.5, 0.5, 0.0)
+    assert h_in < 0.0
+    assert h_out > 0.0
+}

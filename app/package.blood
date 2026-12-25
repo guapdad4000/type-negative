@@ -1,0 +1,16 @@
+Package {
+    name: "type_negative"
+    entry: "type_negative.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["wf_*"]
+        linux: Link {
+            c_sources: ["native/wf_native.c"]
+            include_dirs: ["native", "native/include"]
+            c_flags: ["-O2", "-std=gnu11"]
+            libs: ["dl", "pthread", "m"]
+        }
+    } }
+}
